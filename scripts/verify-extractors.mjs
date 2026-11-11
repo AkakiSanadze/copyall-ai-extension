@@ -195,4 +195,61 @@ assert.ok(xBundleMd.includes('Yann LeCun (@ylecun)'));
 
 console.log('   ✓ Rich 𝕏 Multimedia & Deep Comments OK (all photos, alt-text, direct video, subtitles, cards & replies verified)');
 
+// 6. Test Single Post Mode (MAIN POST vs DISCUSSION & REPLIES)
+console.log('6. Testing Single 𝕏 Post Thread Delineation (MAIN POST vs DISCUSSION & REPLIES)...');
+const singlePostSource = {
+  type: 'x',
+  title: 'Elon Musk on X: "Grok 3 release date"',
+  url: 'https://x.com/elonmusk/status/1880000000000000000',
+  metadata: { tweetCount: 1, replyCount: 2, isList: false, isThread: true, focalTweetId: '1880000000000000000' },
+  content: `## 𝕏 Post & Discussion Thread: Elon Musk on X: "Grok 3 release date"
+- **URL:** https://x.com/elonmusk/status/1880000000000000000
+- **Mode:** Single Post & Discussion View
+- **Author:** Elon Musk (@elonmusk)
+- **Total Discussion Comments Extracted:** 2
+---
+
+### 🎯 MAIN POST by Elon Musk (@elonmusk)
+*Time: 2026-11-11T10:00:00Z* | [Link](https://x.com/elonmusk/status/1880000000000000000)
+*Metrics: 💬 4.2K Replies | 🔁 12K Retweets | ❤️ 85K Likes | 🔖 3.1K Bookmarks | 👁️ 2.4M Views*
+
+Grok 3 training is almost complete. It will be released soon.
+
+#### 🖼️ Multimedia & Attachments (1):
+- **Photo 1:** https://pbs.twimg.com/media/supercluster.jpg *(Alt: Colossus 100k H100 cluster)*
+
+---
+
+### 💬 DISCUSSION & REPLIES (2 comments extracted)
+
+#### 💬 Reply #1 by Whole Mars Catalog (@WholeMarsBlog)
+*Time: 2026-11-11T10:05:00Z* | [Link](https://x.com/WholeMarsBlog/status/1880000000000000001)
+*Metrics: 💬 45 Replies | 🔁 80 Retweets | ❤️ 1.2K Likes*
+
+Will it be available to all Premium users on day 1?
+
+---
+#### 💬 Reply #2 by DogeDesigner (@cb_doge)
+*Time: 2026-11-11T10:10:00Z* | [Link](https://x.com/cb_doge/status/1880000000000000002)
+*Metrics: 💬 12 Replies | 🔁 30 Retweets | ❤️ 600 Likes*
+
+Can't wait!
+
+---`
+};
+
+const singlePostBundle = formatBundle({
+  sources: [singlePostSource],
+  format: 'markdown',
+  promptInstruction: 'Analyze the conversation context.',
+  lang: 'en'
+});
+
+assert.ok(singlePostBundle.includes('🎯 MAIN POST by Elon Musk (@elonmusk)'));
+assert.ok(singlePostBundle.includes('💬 DISCUSSION & REPLIES (2 comments extracted)'));
+assert.ok(singlePostBundle.includes('Reply #1 by Whole Mars Catalog (@WholeMarsBlog)'));
+assert.ok(singlePostBundle.includes('Reply #2 by DogeDesigner (@cb_doge)'));
+assert.ok(singlePostBundle.includes('Single Post & Discussion View'));
+console.log('   ✓ Single 𝕏 Post & Discussion Thread Delineation OK');
+
 console.log('\n🎉 ALL AUTOMATED TESTS PASSED SUCCESSFULLY! 🚀');

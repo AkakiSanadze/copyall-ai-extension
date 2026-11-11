@@ -737,19 +737,13 @@
 
     const title = document.title || '𝕏 Feed / List';
     const isList = location.href.includes('/i/lists/');
-    const isThread = location.href.includes('/status/');
+    const focalMatch = location.pathname.match(/\/status\/(\d+)/);
+    const focalTweetId = focalMatch ? focalMatch[1] : null;
+    const isSinglePost = Boolean(focalTweetId);
 
-    const lines = [];
-    lines.push(`## 𝕏 ${isList ? 'List Feed' : isThread ? 'Thread' : 'Timeline'}: ${title}`);
-    lines.push(`- **URL:** ${location.href}`);
-    lines.push(`- **Total Posts Extracted:** ${tweets.length}`);
-    lines.push('---');
-
-    tweets.forEach((t, i) => {
-      lines.push(`\n### 📌 Post #${i + 1} by ${t.authorName || 'Author'} (${t.handle || ''})`);
-      if (t.displayTime || t.timestamp) {
-        lines.push(`*Time: ${t.displayTime || t.timestamp}* | [Link](${t.permalink || location.href})`);
-      }
+    // Reusable formatter for individual tweet body (metrics, text, media, cards, polls, quote)
+    function formatTweetBody(t, { isReply = false } = {}) {
+      const bLines = [];
 
       // Metrics
       if (t.metrics) {
@@ -761,62 +755,180 @@
         if (m.bookmarks) metaParts.push(`🔖 ${m.bookmarks} Bookmarks`);
         if (m.views) metaParts.push(`👁️ ${m.views} Views`);
         if (metaParts.length > 0) {
-          lines.push(`\n*Metrics: ${metaParts.join(' | ')}*`);
+          bLines.push(`*Metrics: ${metaParts.join(' | ')}*`);
         }
       }
 
       // Main Text
-      lines.push(`\n${t.text || ''}`);
+      if (t.text) {
+        bLines.push(`\n${t.text}`);
+      }
 
       // 🖼️ Multimedia & Attachments
       const media = t.media || [];
       if (media.length > 0) {
-        lines.push(`\n#### 🖼️ Multimedia & Attachments (${media.length}):`);
+        bLines.push(`\n#### 🖼️ Multimedia & Attachments (${media.length}):`);
         media.forEach((m, mIdx) => {
           if (m.type === 'photo') {
-            lines.push(`- **Photo ${mIdx + 1}:** ${m.url} ${m.altText ? `*(Alt: ${m.altText})*` : ''}`);
+            bLines.push(`- **Photo ${mIdx + 1}:** ${m.url} ${m.altText ? `*(Alt: ${m.altText})*` : ''}`);
           } else if (m.type === 'video' || m.type === 'gif') {
-            lines.push(`- **${m.type === 'gif' ? 'GIF' : 'Video'}:** ${m.mp4Url ? `[Direct Stream](${m.mp4Url})` : 'Video included'}`);
-            if (m.durationSec) lines.push(`  - *Duration:* ${m.durationSec}s`);
-            if (m.posterUrl) lines.push(`  - *Poster:* ${m.posterUrl}`);
+            bLines.push(`- **${m.type === 'gif' ? 'GIF' : 'Video'}:** ${m.mp4Url ? `[Direct Stream](${m.mp4Url})` : 'Video included'}`);
+            if (m.durationSec) bLines.push(`  - *Duration:* ${m.durationSec}s`);
+            if (m.posterUrl) bLines.push(`  - *Poster:* ${m.posterUrl}`);
           }
         });
       }
 
       // 🎬 Video Spoken Transcript
       if (t.videoTranscript) {
-        lines.push(`\n🎬 **Video Transcript / Subtitles:**\n${t.videoTranscript}`);
+        bLines.push(`\n🎬 **Video Transcript / Subtitles:**\n${t.videoTranscript}`);
       }
 
       // 🔗 Link Preview Card
       if (t.card) {
-        lines.push(`\n🔗 **Link Preview Card:** [${t.card.title || 'Link'}](${t.card.url || '#'}) ${t.card.domain ? `— *${t.card.domain}*` : ''}`);
-        if (t.card.description) lines.push(`> ${t.card.description}`);
+        bLines.push(`\n🔗 **Link Preview Card:** [${t.card.title || 'Link'}](${t.card.url || '#'}) ${t.card.domain ? `— *${t.card.domain}*` : ''}`);
+        if (t.card.description) bLines.push(`> ${t.card.description}`);
       }
 
       // 📊 Poll
       if (t.poll && t.poll.choices) {
-        lines.push(`\n📊 **Poll Options:**`);
+        bLines.push(`\n📊 **Poll Options:**`);
         t.poll.choices.forEach((c) => {
-          lines.push(`- ${c.label} ${c.count ? `(${c.count} votes)` : ''}`);
+          bLines.push(`- ${c.label} ${c.count ? `(${c.count} votes)` : ''}`);
         });
       }
 
       // 💬 Quoted Tweet
       if (t.quotedTweet) {
         const q = t.quotedTweet;
-        lines.push(`\n> **💬 Quoted Post by ${q.authorName} (${q.handle}):**`);
-        lines.push(`> ${q.text.replace(/\n/g, '\n> ')}`);
+        bLines.push(`\n> **💬 Quoted Post by ${q.authorName} (${q.handle}):**`);
+        bLines.push(`> ${q.text.replace(/\n/g, '\n> ')}`);
         if (q.media && q.media.length > 0) {
           q.media.forEach((qm) => {
-            lines.push(`> - *Quoted Media:* ${qm.url || qm.mp4Url}`);
+            bLines.push(`> - *Quoted Media:* ${qm.url || qm.mp4Url}`);
           });
         }
       } else if (t.quotedText) {
-        lines.push(`\n> **💬 Quoted Post ${t.quotedAuthor ? `by ${t.quotedAuthor}` : ''}:**\n> ${t.quotedText.replace(/\n/g, '\n> ')}`);
+        bLines.push(`\n> **💬 Quoted Post ${t.quotedAuthor ? `by ${t.quotedAuthor}` : ''}:**\n> ${t.quotedText.replace(/\n/g, '\n> ')}`);
       }
 
-      // 💬 Post Comments & Replies
+      return bLines.join('\n');
+    }
+
+    const lines = [];
+
+    // Empty fallback
+    if (tweets.length === 0) {
+      lines.push(`## 𝕏: ${title}`);
+      lines.push(`- **URL:** ${location.href}`);
+      lines.push(`\n*(No posts could be extracted from this page. If the page is still loading, please wait and try again.)*`);
+      return {
+        type: 'x',
+        title,
+        url: location.href,
+        metadata: { tweetCount: 0, isList, isThread: isSinglePost },
+        content: lines.join('\n')
+      };
+    }
+
+    // ==========================================================
+    // Mode A: Single Post & Discussion Thread (/status/<id>)
+    // ==========================================================
+    if (isSinglePost) {
+      const mainTweet = tweets.find(
+        (t) => t.id === focalTweetId || (t.permalink && t.permalink.includes(`/status/${focalTweetId}`))
+      ) || tweets[0];
+
+      // Deduplicate replies from GraphQL and visible DOM
+      const repliesMap = new Map();
+      if (mainTweet && Array.isArray(mainTweet.replies)) {
+        mainTweet.replies.forEach((rep) => {
+          const key = rep.id || `${rep.handle || ''}_${(rep.text || '').slice(0, 40)}`;
+          repliesMap.set(key, rep);
+        });
+      }
+
+      tweets.forEach((t) => {
+        if (t.id === mainTweet.id || (t.permalink && mainTweet.permalink && t.permalink === mainTweet.permalink)) {
+          return;
+        }
+        const key = t.id || `${t.handle || ''}_${(t.text || '').slice(0, 40)}`;
+        if (repliesMap.has(key)) {
+          const existing = repliesMap.get(key);
+          repliesMap.set(key, { ...existing, ...t });
+        } else {
+          repliesMap.set(key, t);
+        }
+      });
+
+      const discussionReplies = Array.from(repliesMap.values());
+
+      lines.push(`## 𝕏 Post & Discussion Thread: ${title}`);
+      lines.push(`- **URL:** ${location.href}`);
+      lines.push(`- **Mode:** Single Post & Discussion View`);
+      lines.push(`- **Author:** ${mainTweet.authorName || 'Author'} (${mainTweet.handle || ''})`);
+      lines.push(`- **Total Discussion Comments Extracted:** ${discussionReplies.length}`);
+      lines.push('---');
+
+      // 🎯 MAIN POST Section
+      lines.push(`\n### 🎯 MAIN POST by ${mainTweet.authorName || 'Author'} (${mainTweet.handle || ''})`);
+      if (mainTweet.displayTime || mainTweet.timestamp) {
+        lines.push(`*Time: ${mainTweet.displayTime || mainTweet.timestamp}* | [Link](${mainTweet.permalink || location.href})`);
+      }
+      const mainContent = formatTweetBody(mainTweet, { isReply: false });
+      if (mainContent) lines.push(mainContent);
+
+      lines.push('\n---');
+
+      // 💬 DISCUSSION & REPLIES Section
+      if (discussionReplies.length > 0) {
+        lines.push(`\n### 💬 DISCUSSION & REPLIES (${discussionReplies.length} comments extracted)\n`);
+        discussionReplies.forEach((rep, rIdx) => {
+          lines.push(`#### 💬 Reply #${rIdx + 1} by ${rep.authorName || 'User'} (${rep.handle || ''})`);
+          if (rep.displayTime || rep.timestamp) {
+            lines.push(`*Time: ${rep.displayTime || rep.timestamp}* ${rep.permalink ? `| [Link](${rep.permalink})` : ''}`);
+          }
+          const repContent = formatTweetBody(rep, { isReply: true });
+          if (repContent) lines.push(repContent);
+          lines.push('\n---');
+        });
+      } else {
+        lines.push(`\n### 💬 DISCUSSION & REPLIES: No comments or replies found.`);
+      }
+
+      return {
+        type: 'x',
+        title,
+        url: location.href,
+        metadata: {
+          tweetCount: 1,
+          replyCount: discussionReplies.length,
+          isList: false,
+          isThread: true,
+          focalTweetId
+        },
+        content: lines.join('\n')
+      };
+    }
+
+    // ==========================================================
+    // Mode B: Timeline / List Feed / Search Results
+    // ==========================================================
+    lines.push(`## 𝕏 ${isList ? 'List Feed' : 'Timeline'}: ${title}`);
+    lines.push(`- **URL:** ${location.href}`);
+    lines.push(`- **Total Posts Extracted:** ${tweets.length}`);
+    lines.push('---');
+
+    tweets.forEach((t, i) => {
+      lines.push(`\n### 📌 Post #${i + 1} by ${t.authorName || 'Author'} (${t.handle || ''})`);
+      if (t.displayTime || t.timestamp) {
+        lines.push(`*Time: ${t.displayTime || t.timestamp}* | [Link](${t.permalink || location.href})`);
+      }
+
+      const bodyContent = formatTweetBody(t, { isReply: false });
+      if (bodyContent) lines.push(bodyContent);
+
+      // Attached comments from xFetchListComments
       const replies = t.replies || [];
       if (replies.length > 0) {
         lines.push(`\n#### 💬 Comments & Replies (${replies.length}):`);
@@ -838,7 +950,7 @@
       type: 'x',
       title,
       url: location.href,
-      metadata: { tweetCount: tweets.length, isList, isThread },
+      metadata: { tweetCount: tweets.length, isList, isThread: false },
       content: lines.join('\n')
     };
   }
