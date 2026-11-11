@@ -149,7 +149,7 @@ async function extractSingleTab(tabId, options) {
     console.warn(`Injection notice for tab ${tabId}:`, err.message);
   }
 
-  // Send extraction message with a 25-second timeout
+  // Send extraction message with a 45-second timeout (for deep auto-scroll and comments)
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
       resolve({
@@ -159,7 +159,7 @@ async function extractSingleTab(tabId, options) {
         metadata: { timeout: true },
         content: `## ⚠️ ${tab.title || 'Page'}\n- **URL:** ${tab.url}\n*(Extraction timed out)*`
       });
-    }, 25000);
+    }, 45000);
 
     api.tabs.sendMessage(tabId, { action: 'EXTRACT_TAB', options }, (response) => {
       clearTimeout(timeout);
@@ -311,6 +311,30 @@ api.runtime.onMessage.addListener((request, sender, sendResponse) => {
         api.tabs.sendMessage(tabId, { action: 'YT_OPEN_TRANSCRIPT_ONLY' }, (resp) => {
           sendResponse(resp || { success: true });
         });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (action === 'ENSURE_X_SCRIPTS') {
+    (async () => {
+      try {
+        const { tabId } = request;
+        try {
+          await api.scripting.executeScript({
+            target: { tabId },
+            files: ['content/page-bridge.js'],
+            world: 'MAIN'
+          });
+        } catch (e) {}
+
+        await api.scripting.executeScript({
+          target: { tabId },
+          files: ['content/extractor-bundle.js']
+        });
+        sendResponse({ success: true });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
       }

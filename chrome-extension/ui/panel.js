@@ -41,6 +41,9 @@ const el = {
   btnXClear: document.getElementById('btn-x-clear'),
   selXLimit: document.getElementById('sel-x-limit'),
   xLiveStatusText: document.getElementById('x-live-status-text'),
+  optXAutoScroll: document.getElementById('opt-x-autoscroll'),
+  optXComments: document.getElementById('opt-x-comments'),
+  optXMultimedia: document.getElementById('opt-x-multimedia'),
   optXVideoTranscript: document.getElementById('opt-x-video-transcript'),
 
   // YouTube & General options
@@ -280,6 +283,8 @@ function renderTabsList() {
   });
 }
 
+let xPollInterval = null;
+
 function checkActiveTabPlatform() {
   const activeTab = allTabs.find((t) => t.active);
   if (!activeTab) return;
@@ -288,8 +293,17 @@ function checkActiveTabPlatform() {
   if (cat === 'x') {
     el.drawerX.open = true;
     queryXStatus(activeTab.id);
+    if (!xPollInterval) {
+      xPollInterval = setInterval(() => {
+        if (el.drawerX.open) queryXStatus(activeTab.id);
+      }, 1200);
+    }
   } else if (cat === 'youtube') {
     el.drawerYoutube.open = true;
+    if (xPollInterval) {
+      clearInterval(xPollInterval);
+      xPollInterval = null;
+    }
   }
 }
 
@@ -308,9 +322,9 @@ async function queryXStatus(tabId) {
 
 function updateXUI(status) {
   const count = status?.count || 0;
-  el.xHarvesterBadge.textContent = `${count} Tweets`;
+  el.xHarvesterBadge.textContent = `${count} Posts`;
   if (status?.isHarvesting) {
-    el.xLiveStatusText.textContent = currentLang === 'ka' ? 'მიმდინარეობს შეგროვება ⚡' : 'Harvesting in progress ⚡';
+    el.xLiveStatusText.textContent = currentLang === 'ka' ? `მიმდინარეობს შეგროვება ⚡ (${count})` : `Harvesting in progress ⚡ (${count})`;
     el.xLiveStatusText.style.color = 'var(--emerald)';
   } else {
     el.xLiveStatusText.textContent = currentLang === 'ka' ? `შეგროვებულია: ${count}` : `Collected: ${count}`;
@@ -321,6 +335,11 @@ function updateXUI(status) {
 async function sendXCommand(action, options = {}) {
   const activeTab = allTabs.find((t) => t.active);
   if (!activeTab) return;
+
+  // Guarantee scripts are injected
+  try {
+    await api.runtime.sendMessage({ action: 'ENSURE_X_SCRIPTS', tabId: activeTab.id });
+  } catch (e) {}
 
   api.tabs.sendMessage(activeTab.id, { action, options }, (res) => {
     if (res && res.status) {
@@ -333,6 +352,7 @@ async function sendXCommand(action, options = {}) {
 // Extraction & Bundle Compilation
 // ==========================================
 function getExtractionOptions() {
+  const targetCount = el.selXLimit.value === 'Infinity' ? 100 : parseInt(el.selXLimit.value, 10);
   return {
     cleanNoise: el.optCleanNoise.checked,
     includeLinks: el.optIncludeLinks.checked,
@@ -345,6 +365,10 @@ function getExtractionOptions() {
     ytMaxComments: parseInt(el.selYtMaxComments.value, 10) || 50,
     xIncludeMetrics: true,
     xIncludeReplies: true,
+    xAutoScrollOnExtract: el.optXAutoScroll ? el.optXAutoScroll.checked : true,
+    xTargetCount: targetCount,
+    xFetchListComments: el.optXComments ? el.optXComments.checked : true,
+    xIncludeMultimedia: el.optXMultimedia ? el.optXMultimedia.checked : true,
     xVideoTranscripts: el.optXVideoTranscript ? el.optXVideoTranscript.checked : true
   };
 }
@@ -584,6 +608,9 @@ function setupEventListeners() {
     el.optIncludeLinks,
     el.optIncludeTables,
     el.optMetadataHeader,
+    el.optXAutoScroll,
+    el.optXComments,
+    el.optXMultimedia,
     el.optXVideoTranscript
   ].filter(Boolean).forEach((input) => {
     input.addEventListener('change', () => {

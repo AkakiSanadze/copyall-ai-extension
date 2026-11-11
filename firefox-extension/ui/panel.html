@@ -98,7 +98,19 @@
             </label>
             <span id="x-live-status-text" class="status-live">მზადყოფნაშია</span>
           </div>
-          <div style="margin-top: 8px;">
+          <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
+            <label class="check-opt">
+              <input type="checkbox" id="opt-x-autoscroll" checked>
+              <span data-i18n="opt_x_autoscroll">🔄 კოპირებისას ავტო-სქროლი (50+ პოსტის შეგროვება)</span>
+            </label>
+            <label class="check-opt">
+              <input type="checkbox" id="opt-x-comments" checked>
+              <span data-i18n="opt_x_comments">💬 პოსტების კომენტარების / რეპლაების წამოღება</span>
+            </label>
+            <label class="check-opt">
+              <input type="checkbox" id="opt-x-multimedia" checked>
+              <span data-i18n="opt_x_multimedia">🖼️ სრული მულტიმედია, ფოტოები, ქარდები & ლინკები</span>
+            </label>
             <label class="check-opt">
               <input type="checkbox" id="opt-x-video-transcript" checked>
               <span data-i18n="opt_x_video_transcript">🎬 ვიდეოების ტრანსკრიპტი / სუბტიტრები</span>

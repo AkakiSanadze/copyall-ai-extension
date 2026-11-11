@@ -133,4 +133,66 @@ const vttClean = testParseVtt(sampleVtt, false);
 assert.strictEqual(vttClean, 'Welcome back to the channel, today we are analyzing AI models.');
 console.log('   ✓ WebVTT Parser OK (cleaned tags & deduplicated rolling cues)');
 
+// 5. Test Rich 𝕏 Multimedia, Link Cards, Polls & Deep Comments Formatting
+console.log('5. Testing Rich 𝕏 Multimedia, Link Cards, Polls & Deep Comments...');
+const richXSource = {
+  type: 'x',
+  title: 'X AI Research List',
+  url: 'https://x.com/i/lists/123456789',
+  metadata: { tweetCount: 1, isList: true },
+  content: `## 𝕏 List Feed: X AI Research List
+- **URL:** https://x.com/i/lists/123456789
+- **Total Posts Extracted:** 1
+---
+
+### 📌 Post #1 by Greg Brockman (@gdb)
+*Time: 2026-11-11T12:00:00Z* | [Link](https://x.com/gdb/status/987654321)
+*Metrics: 💬 84 Replies | 🔁 210 Retweets | ❤️ 1.5K Likes | 🔖 340 Bookmarks | 👁️ 45.2K Views*
+
+Excited to announce our new model release! Full technical report: https://openai.com/index/research-report
+
+#### 🖼️ Multimedia & Attachments (2):
+- **Photo 1:** https://pbs.twimg.com/media/test_photo.jpg *(Alt: Benchmark chart showing accuracy)*
+- **Video:** [Direct Stream](https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/sample.mp4)
+  - *Duration:* 82s
+  - *Poster:* https://pbs.twimg.com/media/poster.jpg
+
+🎬 **Video Transcript / Subtitles:**
+Here is a demonstration of our new reasoning engine in real-time.
+
+🔗 **Link Preview Card:** [New Research Report](https://openai.com/index/research-report) — *openai.com*
+> Breakthroughs in reasoning models and multimodal synthetic data.
+
+📊 **Poll Options:**
+- Excited: (1240 votes)
+- Will test soon: (512 votes)
+
+#### 💬 Comments & Replies (2):
+1. **Andrej Karpathy (@karpathy)** *2026-11-11T12:15:00Z*:
+   Very clean benchmark results. Congratulations team!
+2. **Yann LeCun (@ylecun)** *2026-11-11T12:30:00Z*:
+   Interesting approach to synthetic planning data.
+---`
+};
+
+const xBundleMd = formatBundle({
+  sources: [richXSource],
+  format: 'markdown',
+  promptInstruction: 'Analyze the latest AI announcements.',
+  lang: 'en'
+});
+
+assert.ok(xBundleMd.includes('Greg Brockman (@gdb)'));
+assert.ok(xBundleMd.includes('https://pbs.twimg.com/media/test_photo.jpg'));
+assert.ok(xBundleMd.includes('Benchmark chart showing accuracy'));
+assert.ok(xBundleMd.includes('[Direct Stream](https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/sample.mp4)'));
+assert.ok(xBundleMd.includes('Video Transcript / Subtitles:'));
+assert.ok(xBundleMd.includes('Link Preview Card:'));
+assert.ok(xBundleMd.includes('Poll Options:'));
+assert.ok(xBundleMd.includes('Comments & Replies (2):'));
+assert.ok(xBundleMd.includes('Andrej Karpathy (@karpathy)'));
+assert.ok(xBundleMd.includes('Yann LeCun (@ylecun)'));
+
+console.log('   ✓ Rich 𝕏 Multimedia & Deep Comments OK (all photos, alt-text, direct video, subtitles, cards & replies verified)');
+
 console.log('\n🎉 ALL AUTOMATED TESTS PASSED SUCCESSFULLY! 🚀');

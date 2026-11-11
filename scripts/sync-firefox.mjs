@@ -52,6 +52,27 @@ const firefoxManifest = {
   description: chromeManifest.description,
   permissions: chromeManifest.permissions.filter((p) => p !== 'sidePanel'),
   host_permissions: chromeManifest.host_permissions,
+  content_scripts: [
+    {
+      matches: [
+        "*://*.x.com/*",
+        "*://*.twitter.com/*",
+        "*://*.youtube.com/*"
+      ],
+      js: ["content/page-bridge.js"],
+      run_at: "document_start"
+    },
+    {
+      matches: [
+        "*://*.x.com/*",
+        "*://*.twitter.com/*",
+        "*://*.youtube.com/*"
+      ],
+      js: ["content/extractor-bundle.js"],
+      run_at: "document_idle"
+    }
+  ],
+  web_accessible_resources: chromeManifest.web_accessible_resources,
   action: chromeManifest.action,
   sidebar_action: {
     default_title: 'CopyAll AI Sidebar',
