@@ -128,6 +128,17 @@ async function extractSingleTab(tabId, options) {
     };
   }
 
+  // Inject MAIN-world page bridge (for React Fiber, Polymer & subtitles)
+  try {
+    await api.scripting.executeScript({
+      target: { tabId },
+      files: ['content/page-bridge.js'],
+      world: 'MAIN'
+    });
+  } catch (err) {
+    // Graceful fallback if browser does not support world: 'MAIN'
+  }
+
   // Inject content script bundle
   try {
     await api.scripting.executeScript({
@@ -138,7 +149,7 @@ async function extractSingleTab(tabId, options) {
     console.warn(`Injection notice for tab ${tabId}:`, err.message);
   }
 
-  // Send extraction message with a 15-second timeout
+  // Send extraction message with a 25-second timeout
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
       resolve({
@@ -148,7 +159,7 @@ async function extractSingleTab(tabId, options) {
         metadata: { timeout: true },
         content: `## ⚠️ ${tab.title || 'Page'}\n- **URL:** ${tab.url}\n*(Extraction timed out)*`
       });
-    }, 15000);
+    }, 25000);
 
     api.tabs.sendMessage(tabId, { action: 'EXTRACT_TAB', options }, (response) => {
       clearTimeout(timeout);
@@ -273,6 +284,33 @@ api.runtime.onMessage.addListener((request, sender, sendResponse) => {
         });
 
         sendResponse({ success: true });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (action === 'YT_OPEN_TRANSCRIPT_NOW') {
+    (async () => {
+      try {
+        const { tabId } = request;
+        try {
+          await api.scripting.executeScript({
+            target: { tabId },
+            files: ['content/page-bridge.js'],
+            world: 'MAIN'
+          });
+        } catch (e) {}
+
+        await api.scripting.executeScript({
+          target: { tabId },
+          files: ['content/extractor-bundle.js']
+        });
+
+        api.tabs.sendMessage(tabId, { action: 'YT_OPEN_TRANSCRIPT_ONLY' }, (resp) => {
+          sendResponse(resp || { success: true });
+        });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
       }

@@ -41,9 +41,11 @@ const el = {
   btnXClear: document.getElementById('btn-x-clear'),
   selXLimit: document.getElementById('sel-x-limit'),
   xLiveStatusText: document.getElementById('x-live-status-text'),
+  optXVideoTranscript: document.getElementById('opt-x-video-transcript'),
 
   // YouTube & General options
   drawerYoutube: document.getElementById('drawer-youtube'),
+  btnYtOpenTranscript: document.getElementById('btn-yt-open-transcript'),
   optYtTranscript: document.getElementById('opt-yt-transcript'),
   optYtTimestamps: document.getElementById('opt-yt-timestamps'),
   optYtDesc: document.getElementById('opt-yt-desc'),
@@ -342,7 +344,8 @@ function getExtractionOptions() {
     ytComments: el.optYtComments.checked,
     ytMaxComments: parseInt(el.selYtMaxComments.value, 10) || 50,
     xIncludeMetrics: true,
-    xIncludeReplies: true
+    xIncludeReplies: true,
+    xVideoTranscripts: el.optXVideoTranscript ? el.optXVideoTranscript.checked : true
   };
 }
 
@@ -542,6 +545,34 @@ function setupEventListeners() {
   el.selOutputFormat.addEventListener('change', recompileBundlePreview);
   el.selChunkLimit.addEventListener('change', recompileBundlePreview);
 
+  // YouTube Auto-Open Transcript Button
+  if (el.btnYtOpenTranscript) {
+    el.btnYtOpenTranscript.addEventListener('click', async () => {
+      const activeTab = allTabs.find((t) => t.active);
+      if (!activeTab || !activeTab.url.includes('youtube.com')) {
+        showToast(currentLang === 'ka' ? 'გთხოვთ, გახსნათ YouTube ვიდეოს ტაბი' : 'Please open a YouTube video tab');
+        return;
+      }
+      el.btnYtOpenTranscript.disabled = true;
+      showToast(currentLang === 'ka' ? 'მიმდინარეობს ტრანსკრიპტის გახსნა...' : 'Opening transcript...');
+      try {
+        const resp = await api.runtime.sendMessage({
+          action: 'YT_OPEN_TRANSCRIPT_NOW',
+          tabId: activeTab.id
+        });
+        if (resp && resp.success) {
+          showToast(currentLang === 'ka' ? 'ტრანსკრიპტი გაიხსნა! ✅' : 'Transcript opened! ✅');
+        } else {
+          showToast(currentLang === 'ka' ? 'ტრანსკრიპტი ვერ მოიძებნა' : 'Transcript not found');
+        }
+      } catch (e) {
+        showToast(`Error: ${e.message}`);
+      } finally {
+        el.btnYtOpenTranscript.disabled = false;
+      }
+    });
+  }
+
   // Checkbox option changes
   [
     el.optYtTranscript,
@@ -552,10 +583,10 @@ function setupEventListeners() {
     el.optCleanNoise,
     el.optIncludeLinks,
     el.optIncludeTables,
-    el.optMetadataHeader
-  ].forEach((input) => {
+    el.optMetadataHeader,
+    el.optXVideoTranscript
+  ].filter(Boolean).forEach((input) => {
     input.addEventListener('change', () => {
-      // If we already have extracted sources, we can re-extract or re-format
       if (lastExtractedSources.length > 0) {
         runExtraction();
       }

@@ -1,6 +1,7 @@
 /**
  * CopyAll AI - Content Script Bundle (Self-Contained)
- * Handles: YouTube Deep Extraction, X (Twitter) Virtual-DOM Harvester,
+ * Handles: YouTube Deep Extraction (with Transcript Auto-Opener),
+ * 𝕏 (Twitter) Virtual-DOM Harvester (with Video Transcripts & Subtitles),
  * AI Chat Migrator, and Smart Web Article Extraction.
  */
 
@@ -9,6 +10,50 @@
     return;
   }
   window.__COPYALL_AI_LOADED__ = true;
+
+  // ==========================================
+  // WebVTT (.vtt) Subtitle Parser Helper
+  // ==========================================
+  function parseVttToText(vttRaw, includeTimestamps = false) {
+    if (!vttRaw || typeof vttRaw !== 'string') return '';
+    const lines = vttRaw.split(/\r?\n/);
+    const parsedLines = [];
+    let currentTimestamp = '';
+    let lastLineText = '';
+
+    const timestampRegex = /(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})/;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith('WEBVTT') || line.startsWith('NOTE') || line.startsWith('STYLE')) {
+        continue;
+      }
+
+      const match = line.match(timestampRegex);
+      if (match) {
+        // Format timestamp as [MM:SS]
+        const min = match[2];
+        const sec = match[3];
+        currentTimestamp = `[${min}:${sec}]`;
+        continue;
+      }
+
+      // Strip VTT tags like <c.color>, <b>, <i>, <00:00:01>
+      const cleanText = line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      if (!cleanText || cleanText === lastLineText) {
+        continue; // Deduplicate rolling duplicate subtitle lines
+      }
+
+      lastLineText = cleanText;
+      if (includeTimestamps && currentTimestamp) {
+        parsedLines.push(`${currentTimestamp} ${cleanText}`);
+      } else {
+        parsedLines.push(cleanText);
+      }
+    }
+
+    return parsedLines.join(includeTimestamps ? '\n' : ' ');
+  }
 
   // ==========================================
   // X (Twitter) Auto-Scroll Harvester Engine
@@ -21,7 +66,6 @@
       this.observer = null;
       this.hudEl = null;
       this.targetCount = Infinity;
-      this.onUpdateCallback = null;
     }
 
     getStatus() {
@@ -87,6 +131,11 @@
     }
 
     harvestVisible() {
+      // Trigger MAIN-world React Fiber inspection
+      try {
+        window.postMessage({ action: 'COPYALL_INSPECT_X_TWEETS' }, '*');
+      } catch (e) {}
+
       const articles = document.querySelectorAll('article[data-testid="tweet"]');
       articles.forEach((art) => {
         try {
@@ -95,9 +144,7 @@
             this.collected.set(tweet.id, tweet);
             this.createOrUpdateHUD();
           }
-        } catch (e) {
-          // ignore parsing error for malformed element
-        }
+        } catch (e) {}
       });
     }
 
@@ -106,22 +153,36 @@
       const timeParentLink = timeEl ? timeEl.closest('a') : null;
       const permalink = timeParentLink ? timeParentLink.href : '';
       const statusMatch = permalink.match(/\/status\/(\d+)/);
-      
+
       const userEl = el.querySelector('[data-testid="User-Name"]');
       let authorName = '';
       let handle = '';
       if (userEl) {
         const textParts = userEl.innerText.split('\n').filter(Boolean);
         authorName = textParts[0] || '';
-        handle = textParts.find(p => p.startsWith('@')) || '';
+        handle = textParts.find((p) => p.startsWith('@')) || '';
+      }
+
+      // Check for MAIN-world React Fiber metadata on article
+      let fiberMeta = null;
+      const metaAttr = el.getAttribute('data-copyall-x-meta');
+      if (metaAttr) {
+        try {
+          fiberMeta = JSON.parse(metaAttr);
+        } catch (e) {}
       }
 
       const tweetTextEl = el.querySelector('[data-testid="tweetText"]');
       let text = '';
-      if (tweetTextEl) {
-        // Clone and extract emojis & links cleanly
+
+      // Prefer full long-form note_tweet text from React Fiber
+      if (fiberMeta && fiberMeta.noteTweetText) {
+        text = fiberMeta.noteTweetText;
+      } else if (fiberMeta && fiberMeta.fullText) {
+        text = fiberMeta.fullText;
+      } else if (tweetTextEl) {
         const clone = tweetTextEl.cloneNode(true);
-        clone.querySelectorAll('img[alt]').forEach(img => {
+        clone.querySelectorAll('img[alt]').forEach((img) => {
           img.replaceWith(img.getAttribute('alt') || '');
         });
         text = clone.innerText.trim();
@@ -140,7 +201,7 @@
         if (!btn) return '0';
         const aria = btn.getAttribute('aria-label') || '';
         const match = aria.match(/(\d[\d,.]*)/);
-        return match ? match[1] : (btn.innerText.trim() || '0');
+        return match ? match[1] : btn.innerText.trim() || '0';
       };
 
       const metrics = {
@@ -154,16 +215,60 @@
         metrics.views = viewEl.innerText.trim();
       }
 
-      // Media indicators
+      // Media indicators & Video Transcript extraction
       const photos = el.querySelectorAll('[data-testid="tweetPhoto"] img');
-      const photoUrls = Array.from(photos).map(p => p.src).filter(Boolean);
+      const photoUrls = Array.from(photos).map((p) => p.src).filter(Boolean);
       const hasVideo = !!el.querySelector('[data-testid="videoPlayer"], [data-testid="videoComponent"]');
+
+      let videoTranscript = '';
+      let mp4Url = fiberMeta?.mp4Url || '';
+
+      // 1. Check textTrackCues from React fiber/video element
+      if (fiberMeta?.textTrackCues) {
+        videoTranscript = fiberMeta.textTrackCues;
+      }
+
+      // 2. Check HTML5 video textTracks in DOM
+      if (!videoTranscript && hasVideo) {
+        const videoEl = el.querySelector('video');
+        if (videoEl && videoEl.textTracks) {
+          for (let i = 0; i < videoEl.textTracks.length; i++) {
+            const track = videoEl.textTracks[i];
+            if (track.cues && track.cues.length > 0) {
+              const cues = Array.from(track.cues).map((c) => c.text).filter(Boolean);
+              if (cues.length > 0) {
+                videoTranscript = cues.join(' ');
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Check live caption overlay element inside videoPlayer
+      if (!videoTranscript && hasVideo) {
+        const captionOverlay = el.querySelector('[data-testid="videoPlayer"] div[class*="caption"], [data-testid="videoPlayer"] span');
+        if (captionOverlay && captionOverlay.innerText.trim().length > 10) {
+          videoTranscript = captionOverlay.innerText.trim();
+        }
+      }
+
+      // 4. Check subtitle cache or fiber vttUrls
+      if (!videoTranscript && fiberMeta && fiberMeta.vttUrls && fiberMeta.vttUrls.length > 0) {
+        for (const vttUrl of fiberMeta.vttUrls) {
+          const cached = window.__COPYALL_SUBTITLE_CACHE__?.get(vttUrl);
+          if (cached) {
+            videoTranscript = parseVttToText(cached, false);
+            if (videoTranscript) break;
+          }
+        }
+      }
 
       const timestamp = timeEl ? timeEl.getAttribute('datetime') : '';
       const displayTime = timeEl ? timeEl.innerText.trim() : '';
 
       // ID resolution
-      const id = statusMatch ? statusMatch[1] : (permalink || `${handle}_${timestamp}_${text.slice(0, 30)}`);
+      const id = statusMatch ? statusMatch[1] : permalink || `${handle}_${timestamp}_${text.slice(0, 30)}`;
 
       return {
         id,
@@ -178,7 +283,9 @@
         media: {
           photos: photoUrls,
           hasVideo
-        }
+        },
+        videoTranscript,
+        mp4Url
       };
     }
 
@@ -211,7 +318,7 @@
       }
 
       const statusDot = this.isHarvesting
-        ? '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10B981; box-shadow:0 0 8px #10B981; animation:pulse 1.5s infinite;"></span>'
+        ? '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10B981; box-shadow:0 0 8px #10B981;"></span>'
         : '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#F59E0B;"></span>';
 
       hud.innerHTML = `
@@ -313,8 +420,91 @@
   }
 
   // ==========================================
-  // 1. YouTube Deep Extractor
+  // 1. YouTube Deep Extractor with Transcript Auto-Opener
   // ==========================================
+  async function autoOpenAndExtractYouTubeTranscript(options) {
+    // Check if transcript segments already exist in DOM
+    function getDomSegments() {
+      const segs = document.querySelectorAll(
+        'ytd-transcript-segment-renderer, transcript-segment-view-model, .ytwTranscriptSegmentViewModelHost'
+      );
+      if (segs.length === 0) return null;
+
+      const lines = [];
+      segs.forEach((seg) => {
+        const time =
+          seg.querySelector('.segment-timestamp, .ytwTranscriptSegmentViewModelTimestamp')?.innerText?.trim() || '';
+        const text =
+          seg.querySelector('.segment-text, .ytwTranscriptSegmentViewModelText, span[role="text"]')?.innerText?.trim() ||
+          '';
+        if (text) {
+          lines.push(options.ytTimestamps && time ? `[${time}] ${text}` : text);
+        }
+      });
+      return lines.length > 0 ? lines.join(options.ytTimestamps ? '\n' : ' ') : null;
+    }
+
+    const initial = getDomSegments();
+    if (initial) return initial;
+
+    // Trigger MAIN-world transcript opener
+    try {
+      window.postMessage({ action: 'COPYALL_YT_OPEN_TRANSCRIPT' }, '*');
+    } catch (e) {}
+
+    // 1. Expand description if collapsed
+    const expandButtons = document.querySelectorAll(
+      'tp-yt-paper-button#expand, #description-inline-expander #expand, ytd-text-inline-expander #expand, button#expand'
+    );
+    expandButtons.forEach((btn) => {
+      try {
+        if (btn && btn.offsetParent !== null) btn.click();
+      } catch (e) {}
+    });
+
+    // 2. Find and click "Show transcript" button in DOM
+    const transcriptSelectors = [
+      'ytd-video-description-transcript-section-renderer button',
+      'ytd-video-description-transcript-section-renderer yt-button-shape button',
+      'button[aria-label*="transcript" i]',
+      'button[aria-label*="ტრანსკრიპტ" i]',
+      'button[aria-label*="расшифровк" i]',
+      'button[aria-label*="transkript" i]'
+    ];
+
+    for (const sel of transcriptSelectors) {
+      const btn = document.querySelector(sel);
+      if (btn && btn.offsetParent !== null) {
+        try {
+          btn.click();
+          break;
+        } catch (e) {}
+      }
+    }
+
+    // Also scan all buttons inside description for matching transcript text
+    const descButtons = document.querySelectorAll('#description button, #description yt-button-shape button');
+    descButtons.forEach((b) => {
+      const txt = (b.innerText || '').toLowerCase();
+      if (txt.includes('transcript') || txt.includes('ტრანსკრიპტ') || txt.includes('расшифров') || txt.includes('სუბტიტრ')) {
+        try {
+          b.click();
+        } catch (e) {}
+      }
+    });
+
+    // 3. Poll DOM for up to 5000ms waiting for transcript segments to render
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      const domText = getDomSegments();
+      if (domText) {
+        return domText;
+      }
+    }
+
+    return null;
+  }
+
   async function extractYouTube(options) {
     const url = new URL(location.href);
     const videoId = url.searchParams.get('v');
@@ -322,7 +512,6 @@
     let playerResponse = null;
     let initialData = null;
 
-    // 1. Check window object or script tags
     if (window.ytInitialPlayerResponse) {
       playerResponse = window.ytInitialPlayerResponse;
     }
@@ -343,7 +532,7 @@
       }
     }
 
-    // SPA Check: if video ID in URL does not match playerResponse, refetch current watch page
+    // SPA Check
     if (videoId && playerResponse && playerResponse.videoDetails && playerResponse.videoDetails.videoId !== videoId) {
       try {
         const resp = await fetch(location.href, { credentials: 'include' });
@@ -352,12 +541,10 @@
         if (freshPlayer) playerResponse = freshPlayer;
         const freshData = extractJsonFromScript(html, 'ytInitialData');
         if (freshData) initialData = freshData;
-      } catch (e) {
-        // use existing
-      }
+      } catch (e) {}
     }
 
-    // DOM fallbacks for video metadata
+    // Metadata
     const title =
       playerResponse?.videoDetails?.title ||
       document.querySelector('h1.ytd-watch-metadata, h1.title')?.innerText?.trim() ||
@@ -383,71 +570,69 @@
       document.querySelector('#description-inline-expander, #description')?.innerText?.trim() ||
       '';
 
-    // Transcript Extraction (Direct TimedText API)
+    // Transcript Extraction (Auto-Opener + Direct API Fallback)
     let transcriptText = '';
-    const captionTracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+    if (options.ytTranscript) {
+      // Step A: Automated DOM Opener
+      transcriptText = await autoOpenAndExtractYouTubeTranscript(options);
 
-    if (options.ytTranscript && captionTracks.length > 0) {
-      try {
-        // Priority: Georgian ('ka') -> English ('en') -> Default / First
-        let selectedTrack =
-          captionTracks.find(t => t.languageCode === 'ka') ||
-          captionTracks.find(t => t.languageCode === 'en') ||
-          captionTracks.find(t => t.isTranslatable) ||
-          captionTracks[0];
+      // Step B: TimedText API Fallback if DOM was blocked
+      if (!transcriptText) {
+        const captionTracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+        if (captionTracks.length > 0) {
+          try {
+            let selectedTrack =
+              captionTracks.find((t) => t.languageCode === 'ka') ||
+              captionTracks.find((t) => t.languageCode === 'en') ||
+              captionTracks.find((t) => t.isTranslatable) ||
+              captionTracks[0];
 
-        if (selectedTrack && selectedTrack.baseUrl) {
-          const transcriptUrl = selectedTrack.baseUrl + '&fmt=json3';
-          const tResp = await fetch(transcriptUrl);
-          const tData = await tResp.json();
+            if (selectedTrack && selectedTrack.baseUrl) {
+              const transcriptUrl = selectedTrack.baseUrl + '&fmt=json3';
+              const tResp = await fetch(transcriptUrl);
+              const tData = await tResp.json();
 
-          if (tData && tData.events) {
-            const lines = [];
-            for (const event of tData.events) {
-              if (!event.segs) continue;
-              const segText = event.segs.map(s => s.utf8).join('').replace(/\n/g, ' ').trim();
-              if (!segText) continue;
+              if (tData && tData.events) {
+                const lines = [];
+                for (const event of tData.events) {
+                  if (!event.segs) continue;
+                  const segText = event.segs.map((s) => s.utf8).join('').replace(/\n/g, ' ').trim();
+                  if (!segText) continue;
 
-              if (options.ytTimestamps) {
-                const ms = event.tStartMs || 0;
-                const totalSec = Math.floor(ms / 1000);
-                const min = Math.floor(totalSec / 60);
-                const sec = String(totalSec % 60).padStart(2, '0');
-                lines.push(`[${min}:${sec}] ${segText}`);
-              } else {
-                lines.push(segText);
+                  if (options.ytTimestamps) {
+                    const ms = event.tStartMs || 0;
+                    const totalSec = Math.floor(ms / 1000);
+                    const min = Math.floor(totalSec / 60);
+                    const sec = String(totalSec % 60).padStart(2, '0');
+                    lines.push(`[${min}:${sec}] ${segText}`);
+                  } else {
+                    lines.push(segText);
+                  }
+                }
+                transcriptText = lines.join(options.ytTimestamps ? '\n' : ' ');
               }
             }
-            transcriptText = lines.join(options.ytTimestamps ? '\n' : ' ');
-          }
+          } catch (err) {}
         }
-      } catch (err) {
-        // Caption fetch error
       }
     }
 
-    // DOM Fallback for Transcript if TimedText API was blocked
-    if (options.ytTranscript && !transcriptText) {
-      const domSegments = document.querySelectorAll('ytd-transcript-segment-renderer');
-      if (domSegments.length > 0) {
-        const lines = [];
-        domSegments.forEach(seg => {
-          const time = seg.querySelector('.segment-timestamp')?.innerText?.trim();
-          const text = seg.querySelector('.segment-text')?.innerText?.trim();
-          if (text) {
-            lines.push(options.ytTimestamps && time ? `[${time}] ${text}` : text);
-          }
-        });
-        transcriptText = lines.join(options.ytTimestamps ? '\n' : ' ');
-      }
-    }
-
-    // Comments Extraction from DOM
+    // Comments Extraction from DOM (with auto-scroll trigger if none loaded)
     let comments = [];
     if (options.ytComments) {
-      const commentNodes = document.querySelectorAll('ytd-comment-thread-renderer');
-      const maxCount = options.ytMaxComments || 50;
+      let commentNodes = document.querySelectorAll('ytd-comment-thread-renderer');
+      if (commentNodes.length === 0) {
+        const commentsSection = document.querySelector('ytd-comments#comments, #comments');
+        if (commentsSection) {
+          const originalScroll = window.scrollY;
+          commentsSection.scrollIntoView({ behavior: 'auto' });
+          await new Promise((r) => setTimeout(r, 1800));
+          commentNodes = document.querySelectorAll('ytd-comment-thread-renderer');
+          window.scrollTo({ top: originalScroll, behavior: 'auto' });
+        }
+      }
 
+      const maxCount = options.ytMaxComments || 50;
       commentNodes.forEach((node, idx) => {
         if (idx >= maxCount) return;
         const author = node.querySelector('#author-text')?.innerText?.trim() || 'Anonymous';
@@ -483,7 +668,7 @@
 
     if (options.ytComments && comments.length > 0) {
       sections.push(`\n### 💬 Comments (${comments.length} extracted)`);
-      comments.forEach(c => {
+      comments.forEach((c) => {
         sections.push(`- **${c.author}** (${c.publishedTime}, 👍 ${c.likes}):\n  ${c.content.replace(/\n/g, '\n  ')}`);
       });
     }
@@ -498,22 +683,19 @@
   }
 
   // ==========================================
-  // 2. X (Twitter) Extractor
+  // 2. X (Twitter) Extractor with Video Transcripts
   // ==========================================
   function extractX(options) {
     const harvester = window.__COPYALL_X_HARVESTER__;
     let tweets = [];
 
-    // If harvester has collected tweets, prioritize them
     if (harvester && harvester.collected.size > 0) {
-      // Also grab anything currently on screen
       harvester.harvestVisible();
       tweets = Array.from(harvester.collected.values());
     } else {
-      // Direct snapshot of all articles currently in DOM
       const articles = document.querySelectorAll('article[data-testid="tweet"]');
       const tempMap = new Map();
-      articles.forEach(art => {
+      articles.forEach((art) => {
         const t = harvester.parseTweet(art);
         if (t && t.id && !tempMap.has(t.id)) {
           tempMap.set(t.id, t);
@@ -541,6 +723,14 @@
 
       if (t.quotedText) {
         lines.push(`\n> **Quoted Tweet:**\n> ${t.quotedText.replace(/\n/g, '\n> ')}`);
+      }
+
+      // 🎬 Video Transcript & Direct Stream Link
+      if (t.videoTranscript) {
+        lines.push(`\n🎬 **Video Transcript / Subtitles:**\n${t.videoTranscript}`);
+      }
+      if (t.mp4Url) {
+        lines.push(`\n🔗 [Direct Video Stream](${t.mp4Url})`);
       }
 
       if (options.xIncludeMetrics && t.metrics) {
@@ -577,7 +767,7 @@
     if (host.includes('venice.ai')) {
       const messages = document.querySelectorAll('[data-testid="message"], .chat-message, div[class*="message_"]');
       if (messages.length > 0) {
-        messages.forEach(msg => {
+        messages.forEach((msg) => {
           const isUser = msg.querySelector('[data-testid="user-avatar"]') || msg.className.includes('user');
           const role = isUser ? 'USER' : 'ASSISTANT';
           const text = msg.innerText.trim();
@@ -589,7 +779,7 @@
     // ChatGPT
     if (host.includes('chatgpt.com') || host.includes('openai.com')) {
       const articles = document.querySelectorAll('article');
-      articles.forEach(art => {
+      articles.forEach((art) => {
         const role = art.querySelector('[data-message-author-role="user"]') ? 'USER' : 'ASSISTANT';
         const text = art.innerText.trim();
         if (text) turns.push({ role, text });
@@ -599,8 +789,11 @@
     // Claude
     if (host.includes('claude.ai')) {
       const msgs = document.querySelectorAll('.font-user-message, .font-claude-message, [data-testid="user-message"]');
-      msgs.forEach(m => {
-        const role = m.classList.contains('font-user-message') || m.getAttribute('data-testid') === 'user-message' ? 'USER' : 'ASSISTANT';
+      msgs.forEach((m) => {
+        const role =
+          m.classList.contains('font-user-message') || m.getAttribute('data-testid') === 'user-message'
+            ? 'USER'
+            : 'ASSISTANT';
         const text = m.innerText.trim();
         if (text) turns.push({ role, text });
       });
@@ -653,24 +846,37 @@
     const title = document.title || '';
     const selectedText = window.getSelection() ? window.getSelection().toString().trim() : '';
 
-    // Pick root element: <main>, <article>, or document.body
     let root = document.querySelector('main, article, [role="main"]') || document.body;
     const clone = root.cloneNode(true);
 
     if (options.cleanNoise) {
       const noiseSelectors = [
-        'script', 'style', 'noscript', 'iframe', 'svg', 'canvas',
-        'nav', 'footer', 'header', 'aside',
-        '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
-        '.cookie-banner', '.ads', '.advertisement', '[aria-hidden="true"]',
-        '#cookie-notice', '.popup', '.modal'
+        'script',
+        'style',
+        'noscript',
+        'iframe',
+        'svg',
+        'canvas',
+        'nav',
+        'footer',
+        'header',
+        'aside',
+        '[role="navigation"]',
+        '[role="banner"]',
+        '[role="contentinfo"]',
+        '.cookie-banner',
+        '.ads',
+        '.advertisement',
+        '[aria-hidden="true"]',
+        '#cookie-notice',
+        '.popup',
+        '.modal'
       ];
-      noiseSelectors.forEach(sel => {
-        clone.querySelectorAll(sel).forEach(el => el.remove());
+      noiseSelectors.forEach((sel) => {
+        clone.querySelectorAll(sel).forEach((el) => el.remove());
       });
     }
 
-    // Custom DOM-to-Markdown Serializer
     function nodeToMarkdown(node) {
       if (node.nodeType === Node.TEXT_NODE) {
         return node.textContent.replace(/\s+/g, ' ');
@@ -679,60 +885,52 @@
 
       const tag = node.tagName.toLowerCase();
 
-      // Heading tags
       if (/^h[1-6]$/.test(tag)) {
         const level = '#'.repeat(parseInt(tag[1], 10));
         return `\n\n${level} ${node.textContent.trim()}\n\n`;
       }
-
-      // Paragraphs & Breaks
       if (tag === 'p') {
         return `\n\n${Array.from(node.childNodes).map(nodeToMarkdown).join('').trim()}\n\n`;
       }
       if (tag === 'br') return '\n';
       if (tag === 'hr') return '\n\n---\n\n';
 
-      // Code blocks
       if (tag === 'pre') {
         const codeEl = node.querySelector('code');
-        const lang = codeEl ? (codeEl.className.match(/language-(\w+)/)?.[1] || '') : '';
+        const lang = codeEl ? codeEl.className.match(/language-(\w+)/)?.[1] || '' : '';
         const codeText = (codeEl || node).textContent;
         return `\n\n\`\`\`${lang}\n${codeText.trim()}\n\`\`\`\n\n`;
       }
       if (tag === 'code') {
         return `\`${node.textContent}\``;
       }
-
-      // Blockquotes
       if (tag === 'blockquote') {
         const inner = Array.from(node.childNodes).map(nodeToMarkdown).join('').trim();
         return `\n\n> ${inner.replace(/\n/g, '\n> ')}\n\n`;
       }
-
-      // Lists
       if (tag === 'ul') {
         const items = Array.from(node.children)
-          .filter(c => c.tagName.toLowerCase() === 'li')
-          .map(li => `- ${Array.from(li.childNodes).map(nodeToMarkdown).join('').trim()}`)
+          .filter((c) => c.tagName.toLowerCase() === 'li')
+          .map((li) => `- ${Array.from(li.childNodes).map(nodeToMarkdown).join('').trim()}`)
           .join('\n');
         return `\n\n${items}\n\n`;
       }
       if (tag === 'ol') {
         const items = Array.from(node.children)
-          .filter(c => c.tagName.toLowerCase() === 'li')
+          .filter((c) => c.tagName.toLowerCase() === 'li')
           .map((li, idx) => `${idx + 1}. ${Array.from(li.childNodes).map(nodeToMarkdown).join('').trim()}`)
           .join('\n');
         return `\n\n${items}\n\n`;
       }
-
-      // Tables
       if (tag === 'table' && options.includeTables) {
         try {
           const rows = Array.from(node.querySelectorAll('tr'));
           if (rows.length === 0) return '';
           const mdRows = [];
           rows.forEach((tr, rIdx) => {
-            const cells = Array.from(tr.querySelectorAll('th, td')).map(c => c.textContent.trim().replace(/\|/g, '\\|'));
+            const cells = Array.from(tr.querySelectorAll('th, td')).map((c) =>
+              c.textContent.trim().replace(/\|/g, '\\|')
+            );
             if (cells.length > 0) {
               mdRows.push(`| ${cells.join(' | ')} |`);
               if (rIdx === 0) {
@@ -745,8 +943,6 @@
           return '';
         }
       }
-
-      // Links
       if (tag === 'a' && options.includeLinks) {
         const href = node.getAttribute('href');
         const text = node.textContent.trim();
@@ -760,16 +956,12 @@
         }
         return text;
       }
-
-      // Bold & Italic
       if (tag === 'strong' || tag === 'b') {
         return `**${node.textContent.trim()}**`;
       }
       if (tag === 'em' || tag === 'i') {
         return `*${node.textContent.trim()}*`;
       }
-
-      // General recursive fallback
       return Array.from(node.childNodes).map(nodeToMarkdown).join('');
     }
 
@@ -813,6 +1005,18 @@
       return true;
     }
 
+    if (action === 'YT_OPEN_TRANSCRIPT_ONLY') {
+      (async () => {
+        try {
+          const transcript = await autoOpenAndExtractYouTubeTranscript({ ytTimestamps: false });
+          sendResponse({ success: true, hasTranscript: !!transcript });
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
     if (action === 'X_HARVEST_START') {
       window.__COPYALL_X_HARVESTER__.start(options?.targetCount || Infinity);
       sendResponse({ success: true, status: window.__COPYALL_X_HARVESTER__.getStatus() });
@@ -852,7 +1056,8 @@
               ytComments: true,
               ytMaxComments: 50,
               xIncludeMetrics: true,
-              xIncludeReplies: true
+              xIncludeReplies: true,
+              xVideoTranscripts: true
             },
             options
           );

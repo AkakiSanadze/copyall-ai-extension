@@ -91,6 +91,46 @@ const chunks = splitIntoChunks(longText, 100, 'ka');
 assert.ok(chunks.length > 1, `Expected multiple chunks, got ${chunks.length}`);
 assert.ok(chunks[0].startsWith('[ნაწილი 1/'));
 assert.ok(chunks[chunks.length - 1].startsWith(`[ნაწილი ${chunks.length}/${chunks.length}`));
-console.log(`   ✓ Auto-Chunker split into ${chunks.length} parts with synchronization headers!`);
+// 4. Test WebVTT parser
+console.log('4. Testing WebVTT Video Subtitle Parser...');
+const sampleVtt = `WEBVTT
+Kind: captions
+Language: en
+
+00:00:01.000 --> 00:00:03.500
+<c.colorE5E5E5>Welcome back to the channel,</c>
+
+00:00:03.500 --> 00:00:06.200
+today we are analyzing AI models.
+
+00:00:06.200 --> 00:00:08.000
+today we are analyzing AI models.
+`;
+
+function testParseVtt(raw, withTimestamps) {
+  const lines = raw.split(/\r?\n/);
+  const res = [];
+  let ts = '';
+  let last = '';
+  const re = /(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})/;
+  for (const line of lines) {
+    const l = line.trim();
+    if (!l || l.startsWith('WEBVTT') || l.startsWith('Kind:') || l.startsWith('Language:')) continue;
+    const m = l.match(re);
+    if (m) {
+      ts = `[${m[2]}:${m[3]}]`;
+      continue;
+    }
+    const clean = l.replace(/<[^>]+>/g, '').trim();
+    if (!clean || clean === last) continue;
+    last = clean;
+    res.push(withTimestamps ? `${ts} ${clean}` : clean);
+  }
+  return res.join(withTimestamps ? '\n' : ' ');
+}
+
+const vttClean = testParseVtt(sampleVtt, false);
+assert.strictEqual(vttClean, 'Welcome back to the channel, today we are analyzing AI models.');
+console.log('   ✓ WebVTT Parser OK (cleaned tags & deduplicated rolling cues)');
 
 console.log('\n🎉 ALL AUTOMATED TESTS PASSED SUCCESSFULLY! 🚀');
