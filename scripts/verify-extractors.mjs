@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+import assert from 'assert';
+import { formatBundle, getPromptInstruction, PROMPT_PRESETS } from '../chrome-extension/ui/formatters.js';
+import { estimateMetrics, splitIntoChunks } from '../chrome-extension/ui/chunker.js';
+import { translations, getTranslation } from '../chrome-extension/ui/i18n.js';
+
+console.log('🧪 Starting CopyAll AI automated unit tests...');
+
+// 1. Test i18n
+console.log('1. Testing i18n translations & interpolation...');
+const kaTitle = getTranslation('ka', 'app_title');
+assert.strictEqual(kaTitle, 'CopyAll AI');
+const enSub = getTranslation('en', 'app_subtitle');
+assert.ok(enSub.includes('Multi-Tab'));
+const interpolated = getTranslation('ka', 'part_btn_title', { current: 2, total: 5 });
+assert.strictEqual(interpolated, 'ნაწილი 2/5');
+console.log('   ✓ i18n OK');
+
+// 2. Test formatters & Prompt presets
+console.log('2. Testing Formatters (XML, Markdown, JSON, Text)...');
+const sampleSources = [
+  {
+    type: 'youtube',
+    title: 'Georgian AI Tech Talk',
+    url: 'https://youtube.com/watch?v=123',
+    metadata: { channel: 'TechChannel', views: '10K' },
+    content: '## Video Title\nFull transcript of video...'
+  },
+  {
+    type: 'x',
+    title: 'X Private List',
+    url: 'https://x.com/i/lists/999',
+    metadata: { tweetCount: 15 },
+    content: '## Tweet 1\nSome important tweet text'
+  }
+];
+
+const venicePromptKa = getPromptInstruction('venice_continue', '', 'ka');
+assert.ok(venicePromptKa.includes('სამუშაო კონტექსტი'));
+
+const xmlOutput = formatBundle({
+  sources: sampleSources,
+  format: 'xml',
+  promptInstruction: venicePromptKa,
+  lang: 'ka'
+});
+assert.ok(xmlOutput.includes('<context_bundle total_sources="2"'));
+assert.ok(xmlOutput.includes('<source index="1" type="youtube"'));
+assert.ok(xmlOutput.includes('Georgian AI Tech Talk'));
+assert.ok(xmlOutput.includes('<![CDATA['));
+console.log('   ✓ XML Formatter OK');
+
+const mdOutput = formatBundle({
+  sources: sampleSources,
+  format: 'markdown',
+  promptInstruction: venicePromptKa,
+  lang: 'ka'
+});
+assert.ok(mdOutput.includes('# 📦 CopyAll Context Bundle'));
+assert.ok(mdOutput.includes('Source [1/2]'));
+console.log('   ✓ Markdown Formatter OK');
+
+const jsonOutput = formatBundle({
+  sources: sampleSources,
+  format: 'json',
+  promptInstruction: venicePromptKa,
+  lang: 'ka'
+});
+const parsedJson = JSON.parse(jsonOutput);
+assert.strictEqual(parsedJson.totalSources, 2);
+assert.strictEqual(parsedJson.sources[0].type, 'youtube');
+console.log('   ✓ JSON Formatter OK');
+
+// 3. Test Token Estimator & Auto-Chunker
+console.log('3. Testing Multilingual Token Estimator & Auto-Chunker...');
+const latinText = 'Hello world! This is a simple test sentence for token estimation.';
+const latinMetrics = estimateMetrics(latinText);
+assert.ok(latinMetrics.tokens > 0 && latinMetrics.words === 11);
+
+const georgianText = 'გამარჯობა მსოფლიო! ეს არის ქართული ტექსტი ტოკენების მთვლელის შესამოწმებლად.';
+const geoMetrics = estimateMetrics(georgianText);
+assert.ok(geoMetrics.tokens > 0 && geoMetrics.words === 9);
+
+// Test splitting into chunks
+const longParagraphs = [];
+for (let i = 1; i <= 30; i++) {
+  longParagraphs.push(`სექცია #${i}: ეს არის საკმაოდ გრძელი სატესტო აბზაცი, რათა შევამოწმოთ ნაწილებად დაყოფა.`);
+}
+const longText = longParagraphs.join('\n\n');
+const chunks = splitIntoChunks(longText, 100, 'ka');
+assert.ok(chunks.length > 1, `Expected multiple chunks, got ${chunks.length}`);
+assert.ok(chunks[0].startsWith('[ნაწილი 1/'));
+assert.ok(chunks[chunks.length - 1].startsWith(`[ნაწილი ${chunks.length}/${chunks.length}`));
+console.log(`   ✓ Auto-Chunker split into ${chunks.length} parts with synchronization headers!`);
+
+console.log('\n🎉 ALL AUTOMATED TESTS PASSED SUCCESSFULLY! 🚀');

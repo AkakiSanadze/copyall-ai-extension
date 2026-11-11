@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CopyAll AI</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body class="dark-theme">
+  <div id="app" class="app-container">
+    
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand">
+        <img src="../icons/icon32.png" alt="CopyAll AI" class="brand-icon">
+        <div class="brand-text">
+          <h1 class="brand-title" data-i18n="app_title">CopyAll AI</h1>
+          <span class="brand-subtitle" data-i18n="app_subtitle">Multi-Tab & Social Context Extractor</span>
+        </div>
+      </div>
+      
+      <div class="header-actions">
+        <!-- Language Switcher -->
+        <div class="lang-switch">
+          <button id="lang-ka" class="lang-btn active">🇬🇪 KA</button>
+          <button id="lang-en" class="lang-btn">🇬🇧 EN</button>
+        </div>
+
+        <!-- Sidebar Toggle -->
+        <button id="btn-open-sidebar" class="action-pill-btn" data-i18n="open_sidebar">
+          საიდბარად გახსნა 📐
+        </button>
+      </div>
+    </header>
+
+    <!-- Sidebar Preference Checkbox -->
+    <div class="sidebar-pref-bar">
+      <label class="pref-label">
+        <input type="checkbox" id="chk-always-sidebar">
+        <span data-i18n="always_sidebar">აიქონზე კლიკით ყოველთვის საიდბარი გაიხსნას</span>
+      </label>
+    </div>
+
+    <!-- Tab Filters & Search -->
+    <section class="section-tabs-ctrl">
+      <div class="filter-pills">
+        <button class="filter-pill active" data-filter="all" data-i18n="filter_all">ყველა ტაბი</button>
+        <button class="filter-pill" data-filter="active" data-i18n="filter_active">მიმდინარე</button>
+        <button class="filter-pill" data-filter="youtube" data-i18n="filter_youtube">🎬 YouTube</button>
+        <button class="filter-pill" data-filter="x" data-i18n="filter_x">𝕏 Twitter</button>
+        <button class="filter-pill" data-filter="ai" data-i18n="filter_ai">🤖 AI</button>
+      </div>
+
+      <div class="search-and-batch">
+        <input type="text" id="tab-search" class="search-input" data-i18n-placeholder="search_placeholder" placeholder="მოძებნე ტაბის სათაურით ან ლინკით...">
+        <div class="batch-btns">
+          <button id="btn-select-all" class="mini-btn" data-i18n="select_all">ყველა</button>
+          <button id="btn-deselect-all" class="mini-btn" data-i18n="deselect_all">მოხსნა</button>
+          <button id="btn-refresh-tabs" class="mini-btn icon-only" title="Refresh Tabs">🔄</button>
+        </div>
+      </div>
+
+      <!-- Tab Cards List -->
+      <div id="tabs-list" class="tabs-list-container">
+        <!-- Injected via JavaScript -->
+      </div>
+    </section>
+
+    <!-- Platform Special Drawers -->
+    <section class="drawers-container">
+      
+      <!-- 𝕏 Live Harvester Drawer -->
+      <details id="drawer-x" class="custom-drawer">
+        <summary class="drawer-header">
+          <div class="drawer-title">
+            <span class="drawer-icon">𝕏</span>
+            <span data-i18n="drawer_x_title">𝕏 Live Harvester (პრივატული სიები & თრედები)</span>
+          </div>
+          <span id="x-harvester-badge" class="drawer-badge">0 Tweets</span>
+        </summary>
+        <div class="drawer-body">
+          <p class="drawer-hint" data-i18n="drawer_x_desc">Virtual DOM-ის გვერდის ავლით ყველა პოსტის შეგროვება ავტო-სქროლვით</p>
+          <div class="harvester-controls">
+            <button id="btn-x-start" class="harvester-btn primary" data-i18n="btn_x_start">დაწყება ▶</button>
+            <button id="btn-x-pause" class="harvester-btn secondary" data-i18n="btn_x_pause">პაუზა ⏸</button>
+            <button id="btn-x-stop" class="harvester-btn secondary" data-i18n="btn_x_stop">დასრულება ⏹</button>
+            <button id="btn-x-clear" class="harvester-btn danger" data-i18n="btn_x_clear">გასუფთავება 🗑</button>
+          </div>
+          <div class="harvester-options">
+            <label>
+              <span data-i18n="x_target_limit">ლიმიტი:</span>
+              <select id="sel-x-limit" class="mini-select">
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="250">250</option>
+                <option value="Infinity" selected>ულიმიტო (∞)</option>
+              </select>
+            </label>
+            <span id="x-live-status-text" class="status-live">მზადყოფნაშია</span>
+          </div>
+        </div>
+      </details>
+
+      <!-- YouTube Options Drawer -->
+      <details id="drawer-youtube" class="custom-drawer">
+        <summary class="drawer-header">
+          <div class="drawer-title">
+            <span class="drawer-icon">🎬</span>
+            <span data-i18n="drawer_yt_title">YouTube ექსტრაქციის პარამეტრები</span>
+          </div>
+        </summary>
+        <div class="drawer-body options-grid">
+          <label class="check-opt">
+            <input type="checkbox" id="opt-yt-transcript" checked>
+            <span data-i18n="opt_yt_transcript">სრული ტრანსკრიპტი (სუბტიტრები)</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-yt-timestamps">
+            <span data-i18n="opt_yt_timestamps">თაიმკოდების დართვა [MM:SS]</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-yt-desc" checked>
+            <span data-i18n="opt_yt_desc">ვიდეოს სრული აღწერა & ჩაფთერები</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-yt-comments" checked>
+            <span data-i18n="opt_yt_comments">აუდიტორიის კომენტარები</span>
+          </label>
+          <div class="inline-opt">
+            <label for="sel-yt-max-comments" data-i18n="opt_yt_max_comments">მაქს. კომენტარი:</label>
+            <select id="sel-yt-max-comments" class="mini-select">
+              <option value="25">25</option>
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <!-- General Extraction Options Drawer -->
+      <details id="drawer-general" class="custom-drawer">
+        <summary class="drawer-header">
+          <div class="drawer-title">
+            <span class="drawer-icon">⚙️</span>
+            <span data-i18n="drawer_gen_title">ზოგადი პარამეტრები</span>
+          </div>
+        </summary>
+        <div class="drawer-body options-grid">
+          <label class="check-opt">
+            <input type="checkbox" id="opt-clean-noise" checked>
+            <span data-i18n="opt_clean_noise">რეკლამებისა და ზედმეტი მენიუების მოცილება (სუფთა ტექსტი)</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-include-links" checked>
+            <span data-i18n="opt_include_links">ლინკების შენარჩუნება Markdown-ში [ტექსტი](url)</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-include-tables" checked>
+            <span data-i18n="opt_include_tables">ცხრილების გარდაქმნა Markdown ცხრილებად</span>
+          </label>
+          <label class="check-opt">
+            <input type="checkbox" id="opt-metadata-header" checked>
+            <span data-i18n="opt_metadata_header">მეტამონაცემების (სათაური, URL, დრო) დართვა</span>
+          </label>
+        </div>
+      </details>
+    </section>
+
+    <!-- Formatting & Prompt Presets -->
+    <section class="section-formatting">
+      <div class="form-row">
+        <label class="field-label" data-i18n="label_format">ფორმატი:</label>
+        <select id="sel-output-format" class="custom-select">
+          <option value="xml" selected>XML (LLM Best &lt;source&gt;)</option>
+          <option value="markdown">Markdown (.md)</option>
+          <option value="json">JSON (.json)</option>
+          <option value="text">Plain Text (.txt)</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" data-i18n="label_prompt_preset">AI პრომპტის შაბლონი:</label>
+        <select id="sel-prompt-preset" class="custom-select">
+          <option value="venice_continue" selected data-i18n="prompt_venice_continue">Venice.ai სესიის გაგრძელება (Handoff)</option>
+          <option value="deep_analysis" data-i18n="prompt_deep_analysis">სიღრმისეული მრავალწყაროიანი ანალიზი</option>
+          <option value="youtube_summary" data-i18n="prompt_youtube_summary">YouTube ვიდეოს & კომენტარების შეჯამება</option>
+          <option value="x_list_intel" data-i18n="prompt_x_list_intel">𝕏 სიის / ფიდის ანალიტიკა & ინსაითები</option>
+          <option value="none" data-i18n="prompt_none">ინსტრუქციის გარეშე (მხოლოდ მონაცემები)</option>
+          <option value="custom" data-i18n="prompt_custom">საკუთარი პრომპტი...</option>
+        </select>
+      </div>
+
+      <!-- Custom Prompt Field (shown when custom selected) -->
+      <div id="custom-prompt-container" class="custom-prompt-box hidden">
+        <textarea id="txt-custom-prompt" class="custom-textarea" rows="2" data-i18n-placeholder="custom_prompt_placeholder" placeholder="ჩაწერეთ თქვენი ინსტრუქცია AI მოდელისთვის..."></textarea>
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" data-i18n="label_chunk_limit">ტოკენების ლიმიტი (Auto-Chunker):</label>
+        <select id="sel-chunk-limit" class="custom-select">
+          <option value="Infinity" data-i18n="chunk_no_limit">ულიმიტო (ერთ ნაწილად)</option>
+          <option value="16000" data-i18n="chunk_16k">16,000 ტოკენი (~16k)</option>
+          <option value="32000" selected data-i18n="chunk_32k">32,000 ტოკენი (~32k)</option>
+          <option value="64000" data-i18n="chunk_64k">64,000 ტოკენი (~64k)</option>
+          <option value="128000" data-i18n="chunk_128k">128,000 ტოკენი (~128k)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Metrics Bar & Multi-Part Chunks Dock -->
+    <section class="section-metrics">
+      <div class="metrics-bar">
+        <div class="metric-item">
+          <span class="metric-label" data-i18n="stat_tabs">ტაბი:</span>
+          <span id="metric-tabs" class="metric-val">0</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label" data-i18n="stat_chars">სიმბოლო:</span>
+          <span id="metric-chars" class="metric-val">0</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label" data-i18n="stat_words">სიტყვა:</span>
+          <span id="metric-words" class="metric-val">0</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label" data-i18n="stat_tokens">~ტოკენი:</span>
+          <span id="metric-tokens" class="metric-val highlight">0</span>
+        </div>
+      </div>
+
+      <!-- Multi-Part Chunk Copy Buttons (Dynamically generated if split into Parts) -->
+      <div id="chunks-pill-container" class="chunks-pill-container hidden">
+        <!-- e.g. [Copy Part 1/3] [Copy Part 2/3] [Copy Part 3/3] -->
+      </div>
+    </section>
+
+    <!-- Live Preview Section -->
+    <section class="section-preview">
+      <details id="drawer-preview" class="custom-drawer" open>
+        <summary class="drawer-header">
+          <div class="drawer-title">
+            <span class="drawer-icon">👁️</span>
+            <span data-i18n="preview_title">შედეგის წინასწარი ნახვა (Live Preview)</span>
+          </div>
+          <span id="preview-size-badge" class="drawer-badge">0 KB</span>
+        </summary>
+        <div class="drawer-body">
+          <textarea id="txt-preview" class="preview-textarea" data-i18n-placeholder="preview_placeholder" placeholder="მონიშნეთ ტაბები და დააჭირეთ დაკოპირებას..." readonly></textarea>
+        </div>
+      </details>
+    </section>
+
+    <!-- Primary Action Floating Footer -->
+    <footer class="app-footer">
+      <button id="btn-extract-copy" class="btn-primary-action cyan-glow">
+        <span class="btn-icon">⚡</span>
+        <span data-i18n="btn_extract_copy">დაკოპირება კლიპბორდში</span>
+      </button>
+
+      <button id="btn-send-venice" class="btn-primary-action violet-glow">
+        <span class="btn-icon">🚀</span>
+        <span data-i18n="btn_send_venice">Venice.ai-ში გაგზავნა</span>
+      </button>
+
+      <button id="btn-download-file" class="btn-icon-action" title="Save to File">
+        <span>💾</span>
+      </button>
+    </footer>
+
+    <!-- Global Floating Toast Notification -->
+    <div id="toast-notify" class="toast-notify hidden">
+      <span id="toast-text"></span>
+    </div>
+
+  </div>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
