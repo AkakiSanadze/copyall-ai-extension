@@ -4,6 +4,10 @@
  */
 
 :root {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+
   --bg-main: #0B0F19;
   --bg-card: rgba(19, 27, 46, 0.75);
   --bg-card-hover: rgba(30, 41, 59, 0.85);
@@ -24,10 +28,17 @@
   --amber: #F59E0B;
 }
 
-* {
+*, *::before, *::after {
   box-sizing: border-box;
+}
+
+body, h1, h2, h3, p {
   margin: 0;
   padding: 0;
+}
+
+button, input, select, textarea {
+  margin: 0;
 }
 
 body {
@@ -36,7 +47,6 @@ body {
   color: var(--text-main);
   font-size: 13px;
   line-height: 1.5;
-  user-select: none;
   min-width: 390px;
   min-height: 580px;
   max-width: 650px;
@@ -44,26 +54,34 @@ body {
   overflow-x: hidden;
 }
 
-/* Custom Scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+/* Custom Scrollbars: standard properties above, legacy fallback only where unsupported */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+  }
 }
 
 .app-container {
   display: flex;
   flex-direction: column;
   padding: 14px 16px 84px 16px;
+  gap: 12px;
+}
+
+.app-main {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
 
@@ -383,16 +401,30 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 12px;
   cursor: pointer;
   font-weight: 600;
   font-size: 12px;
   list-style: none;
+  user-select: none;
   background: rgba(255, 255, 255, 0.02);
 }
 
 .drawer-header::-webkit-details-marker {
   display: none;
+}
+
+.drawer-header::after {
+  content: '▸';
+  color: var(--text-muted);
+  font-size: 11px;
+  transition: transform 0.2s ease;
+  flex-shrink: 0;
+}
+
+.custom-drawer[open] > .drawer-header::after {
+  transform: rotate(90deg);
 }
 
 .drawer-title {
@@ -402,6 +434,7 @@ body {
 }
 
 .drawer-badge {
+  margin-left: auto;
   background: rgba(56, 189, 248, 0.15);
   color: var(--cyan-primary);
   font-size: 10px;
@@ -737,3 +770,56 @@ body {
 .hidden {
   display: none !important;
 }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.x-options-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.btn-full-width {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.action-pill-btn,
+.lang-btn,
+.filter-pill,
+.mini-btn,
+.harvester-btn,
+.btn-primary-action,
+.btn-icon-action,
+.chunk-pill-btn {
+  user-select: none;
+}
+
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+.search-input:focus-visible,
+.mini-select:focus-visible,
+.custom-select:focus-visible,
+.custom-textarea:focus-visible,
+.preview-textarea:focus-visible,
+.tab-card:focus-within {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+

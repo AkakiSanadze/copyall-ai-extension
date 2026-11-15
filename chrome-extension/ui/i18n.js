@@ -14,10 +14,12 @@ export const translations = {
     filter_youtube: 'YouTube (ვიდეოები)',
     filter_x: '𝕏 / Twitter (სიები/ფიდი)',
     filter_ai: 'AI ჩატები',
+    search_label: 'ტაბების ძებნა',
     search_placeholder: 'მოძებნე ტაბის სათაურით ან ლინკით...',
     select_all: 'ყველას მონიშვნა',
     deselect_all: 'მონიშვნის მოხსნა',
     refresh_tabs: 'ტაბების განახლება',
+    no_tabs_found: 'ტაბები არ მოიძებნა',
     tab_badge_yt: '🎬 YT',
     tab_badge_x: '𝕏 Post/List',
     tab_badge_ai: '🤖 AI Chat',
@@ -29,12 +31,20 @@ export const translations = {
     btn_x_stop: 'დასრულება ⏹',
     btn_x_clear: 'გასუფთავება 🗑',
     x_target_limit: 'ლიმიტი:',
+    x_limit_unlimited: 'ულიმიტო (∞)',
+    x_status_ready: 'მზადყოფნაშია',
+    x_status_harvesting: 'მიმდინარეობს შეგროვება ⚡ ({count})',
+    x_status_collected: 'შეგროვებულია: {count}',
     opt_x_autoscroll: '🔄 კოპირებისას ავტო-სქროლი (50+ პოსტის შეგროვება)',
     opt_x_comments: '💬 პოსტების კომენტარების / რეპლაების წამოღება',
     opt_x_multimedia: '🖼️ სრული მულტიმედია, ფოტოები, ქარდები & ლინკები',
     opt_x_video_transcript: '🎬 ვიდეოების ტრანსკრიპტი / სუბტიტრები',
     drawer_yt_title: 'YouTube ექსტრაქციის პარამეტრები',
     btn_yt_open_transcript: '📜 ტრანსკრიპტის ავტო-გახსნა გვერდზე',
+    btn_yt_need_tab: 'გთხოვთ, გახსნათ YouTube ვიდეოს ტაბი',
+    btn_yt_opening: 'მიმდინარეობს ტრანსკრიპტის გახსნა...',
+    btn_yt_opened: 'ტრანსკრიპტი გაიხსნა! ✅',
+    btn_yt_not_found: 'ტრანსკრიპტი ვერ მოიძებნა',
     opt_yt_transcript: 'სრული ტრანსკრიპტი (სუბტიტრები)',
     opt_yt_timestamps: 'თაიმკოდების დართვა [MM:SS]',
     opt_yt_desc: 'ვიდეოს სრული აღწერა & ჩაფთერები',
@@ -69,15 +79,20 @@ export const translations = {
     btn_extract_copy: 'დაკოპირება კლიპბორდში ⚡',
     btn_send_venice: 'Venice.ai-ში გაგზავნა 🚀',
     btn_download: 'ფაილად შენახვა 💾',
+    btn_download_title: 'ფაილად შენახვა',
     preview_title: 'შედეგის წინასწარი ნახვა (Live Preview)',
     preview_placeholder: 'მონიშნეთ ტაბები და დააჭირეთ დაკოპირებას...',
     part_btn_title: 'ნაწილი {current}/{total}',
     toast_copied: 'წარმატებით დაკოპირდა კლიპბორდში! ✅',
     toast_copied_part: 'ნაწილი {num}/{total} დაკოპირდა! ✅',
     toast_venice_sent: 'კონტექსტი გაიგზავნა Venice.ai-ში! 🚀',
+    file_saved: 'ფაილი შენახულია! 💾',
+    stale_options_hint: 'პარამეტრები შეიცვალა — ხელახალი ექსტრაქციისთვის დააჭირეთ კოპირებას ⚡',
     no_tabs_selected: 'გთხოვთ, მონიშნოთ მინიმუმ ერთი ტაბი!',
     extracting_progress: 'მიმდინარეობს ექსტრაქცია... ({current}/{total})',
-    error_occurred: 'დაფიქსირდა შეცდომა:'
+    error_occurred: 'დაფიქსირდა შეცდომა:',
+    quick_copy_copied: 'CopyAll AI: ტაბი დაკოპირდა კლიპბორდში! ✅',
+    quick_copy_failed: 'CopyAll AI: კოპირება ვერ მოხერხდა ⚠️'
   },
   en: {
     app_title: 'CopyAll AI',
@@ -89,10 +104,12 @@ export const translations = {
     filter_youtube: 'YouTube (Videos)',
     filter_x: '𝕏 / Twitter (Lists/Feed)',
     filter_ai: 'AI Chats',
+    search_label: 'Search tabs',
     search_placeholder: 'Filter tabs by title or URL...',
     select_all: 'Select All',
     deselect_all: 'Deselect All',
     refresh_tabs: 'Refresh Tabs',
+    no_tabs_found: 'No tabs found',
     tab_badge_yt: '🎬 YT',
     tab_badge_x: '𝕏 Post/List',
     tab_badge_ai: '🤖 AI Chat',
@@ -103,12 +120,21 @@ export const translations = {
     btn_x_pause: 'Pause ⏸',
     btn_x_stop: 'Stop ⏹',
     btn_x_clear: 'Clear 🗑',
+    x_target_limit: 'Limit:',
+    x_limit_unlimited: 'Unlimited (∞)',
+    x_status_ready: 'Ready',
+    x_status_harvesting: 'Harvesting in progress ⚡ ({count})',
+    x_status_collected: 'Collected: {count}',
     opt_x_autoscroll: '🔄 Auto-Scroll Sweep on Copy (Collect 50+ posts)',
     opt_x_comments: '💬 Extract Post Comments & Replies',
     opt_x_multimedia: '🖼️ Full Multimedia, Photos, Cards & Polls',
     opt_x_video_transcript: '🎬 Extract Video Transcripts / Captions',
     drawer_yt_title: 'YouTube Extraction Options',
     btn_yt_open_transcript: '📜 Auto-Open Transcript on Page',
+    btn_yt_need_tab: 'Please open a YouTube video tab',
+    btn_yt_opening: 'Opening transcript...',
+    btn_yt_opened: 'Transcript opened! ✅',
+    btn_yt_not_found: 'Transcript not found',
     opt_yt_transcript: 'Full Transcript (Captions)',
     opt_yt_timestamps: 'Include Timestamps [MM:SS]',
     opt_yt_desc: 'Full Video Description & Chapters',
@@ -143,23 +169,28 @@ export const translations = {
     btn_extract_copy: 'Extract & Copy All ⚡',
     btn_send_venice: 'Send to Venice.ai 🚀',
     btn_download: 'Save File 💾',
+    btn_download_title: 'Save to File',
     preview_title: 'Live Output Preview',
     preview_placeholder: 'Select tabs and click Extract & Copy All...',
     part_btn_title: 'Part {current}/{total}',
     toast_copied: 'Successfully copied to clipboard! ✅',
     toast_copied_part: 'Part {num}/{total} copied to clipboard! ✅',
     toast_venice_sent: 'Context sent to Venice.ai! 🚀',
+    file_saved: 'File saved! 💾',
+    stale_options_hint: 'Options changed — click Extract & Copy to refresh output ⚡',
     no_tabs_selected: 'Please select at least one tab!',
     extracting_progress: 'Extracting tabs... ({current}/{total})',
-    error_occurred: 'An error occurred:'
+    error_occurred: 'An error occurred:',
+    quick_copy_copied: 'CopyAll AI: Tab copied to clipboard! ✅',
+    quick_copy_failed: 'CopyAll AI: Failed to copy tab ⚠️'
   }
 };
 
 export function getTranslation(lang, key, params = {}) {
   const dict = translations[lang] || translations.en;
-  let text = dict[key] || translations.en[key] || key;
+  let text = dict[key] ?? translations.en[key] ?? key;
   for (const [k, v] of Object.entries(params)) {
-    text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), v);
+    text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
   }
   return text;
 }

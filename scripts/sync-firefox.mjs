@@ -14,7 +14,8 @@ const distDir = path.join(rootDir, 'dist');
 
 console.log('🔄 Syncing Chrome extension to Firefox extension...');
 
-// Ensure target directories exist
+// Clean target directory so deleted/renamed files do not linger
+fs.rmSync(firefoxDir, { recursive: true, force: true });
 fs.mkdirSync(firefoxDir, { recursive: true });
 fs.mkdirSync(distDir, { recursive: true });
 
@@ -52,27 +53,10 @@ const firefoxManifest = {
   description: chromeManifest.description,
   permissions: chromeManifest.permissions.filter((p) => p !== 'sidePanel'),
   host_permissions: chromeManifest.host_permissions,
-  content_scripts: [
-    {
-      matches: [
-        "*://*.x.com/*",
-        "*://*.twitter.com/*",
-        "*://*.youtube.com/*"
-      ],
-      js: ["content/page-bridge.js"],
-      run_at: "document_start"
-    },
-    {
-      matches: [
-        "*://*.x.com/*",
-        "*://*.twitter.com/*",
-        "*://*.youtube.com/*"
-      ],
-      js: ["content/extractor-bundle.js"],
-      run_at: "document_idle"
-    }
-  ],
-  web_accessible_resources: chromeManifest.web_accessible_resources,
+  content_scripts: chromeManifest.content_scripts,
+  ...(chromeManifest.web_accessible_resources
+    ? { web_accessible_resources: chromeManifest.web_accessible_resources }
+    : {}),
   action: chromeManifest.action,
   sidebar_action: {
     default_title: 'CopyAll AI Sidebar',
@@ -88,7 +72,7 @@ const firefoxManifest = {
   browser_specific_settings: {
     gecko: {
       id: 'copyall-ai@local.akaki.dev',
-      strict_min_version: '109.0'
+      strict_min_version: '128.0'
     }
   }
 };
@@ -98,13 +82,17 @@ fs.writeFileSync(
   JSON.stringify(firefoxManifest, null, 2) + '\n',
   'utf8'
 );
-console.log('✅ Firefox manifest.json successfully created with sidebar_action and gecko ID.');
+console.log('✅ Firefox manifest.json successfully created with sidebar_action, world:MAIN, and gecko min 128.0.');
 
-// Package .zip archives
+// Package .zip archives cleanly
 try {
   console.log('📦 Creating distribution zip packages...');
-  execSync(`cd "${chromeDir}" && zip -r -q "${path.join(distDir, 'copyall-ai-chrome.zip')}" .`);
-  execSync(`cd "${firefoxDir}" && zip -r -q "${path.join(distDir, 'copyall-ai-firefox.zip')}" .`);
+  const chromeZip = path.join(distDir, 'copyall-ai-chrome.zip');
+  const firefoxZip = path.join(distDir, 'copyall-ai-firefox.zip');
+  fs.rmSync(chromeZip, { force: true });
+  fs.rmSync(firefoxZip, { force: true });
+  execSync(`cd "${chromeDir}" && zip -r -q "${chromeZip}" .`);
+  execSync(`cd "${firefoxDir}" && zip -r -q "${firefoxZip}" .`);
   console.log('✅ Created dist/copyall-ai-chrome.zip');
   console.log('✅ Created dist/copyall-ai-firefox.zip');
 } catch (err) {

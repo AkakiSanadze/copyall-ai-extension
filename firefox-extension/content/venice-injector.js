@@ -33,7 +33,11 @@
       align-items: center;
       gap: 10px;
     `;
-    toast.innerHTML = `<span>${isSuccess ? '⚡' : '⚠️'}</span><span>${message}</span>`;
+    const iconSpan = document.createElement('span');
+    iconSpan.textContent = isSuccess ? '⚡' : '⚠️';
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = message;
+    toast.append(iconSpan, msgSpan);
     document.body.appendChild(toast);
 
     setTimeout(() => {

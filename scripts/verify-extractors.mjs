@@ -1,255 +1,486 @@
-#!/usr/bin/env node
-import assert from 'assert';
-import { formatBundle, getPromptInstruction, PROMPT_PRESETS } from '../chrome-extension/ui/formatters.js';
-import { estimateMetrics, splitIntoChunks } from '../chrome-extension/ui/chunker.js';
+/**
+ * CopyAll AI - Production Module & Extractor Verification Suite
+ * Zero-dependency Node ESM verification runner (`node scripts/verify-extractors.mjs`).
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
 import { translations, getTranslation } from '../chrome-extension/ui/i18n.js';
+import { DEFAULT_SETTINGS, buildExtractionOptions } from '../chrome-extension/ui/settings.js';
+import { formatBundle, getPromptInstruction } from '../chrome-extension/ui/formatters.js';
+import { estimateMetrics, splitIntoChunks } from '../chrome-extension/ui/chunker.js';
 
-console.log('🧪 Starting CopyAll AI automated unit tests...');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
 
-// 1. Test i18n
-console.log('1. Testing i18n translations & interpolation...');
-const kaTitle = getTranslation('ka', 'app_title');
-assert.strictEqual(kaTitle, 'CopyAll AI');
-const enSub = getTranslation('en', 'app_subtitle');
-assert.ok(enSub.includes('Multi-Tab'));
-const interpolated = getTranslation('ka', 'part_btn_title', { current: 2, total: 5 });
-assert.strictEqual(interpolated, 'ნაწილი 2/5');
-console.log('   ✓ i18n OK');
-
-// 2. Test formatters & Prompt presets
-console.log('2. Testing Formatters (XML, Markdown, JSON, Text)...');
-const sampleSources = [
-  {
-    type: 'youtube',
-    title: 'Georgian AI Tech Talk',
-    url: 'https://youtube.com/watch?v=123',
-    metadata: { channel: 'TechChannel', views: '10K' },
-    content: '## Video Title\nFull transcript of video...'
-  },
-  {
-    type: 'x',
-    title: 'X Private List',
-    url: 'https://x.com/i/lists/999',
-    metadata: { tweetCount: 15 },
-    content: '## Tweet 1\nSome important tweet text'
+function runTest(name, fn) {
+  try {
+    fn();
+    console.log(`✅ PASS: ${name}`);
+  } catch (err) {
+    console.error(`❌ FAIL: ${name}`);
+    console.error(err);
+    process.exitCode = 1;
   }
-];
-
-const venicePromptKa = getPromptInstruction('venice_continue', '', 'ka');
-assert.ok(venicePromptKa.includes('სამუშაო კონტექსტი'));
-
-const xmlOutput = formatBundle({
-  sources: sampleSources,
-  format: 'xml',
-  promptInstruction: venicePromptKa,
-  lang: 'ka'
-});
-assert.ok(xmlOutput.includes('<context_bundle total_sources="2"'));
-assert.ok(xmlOutput.includes('<source index="1" type="youtube"'));
-assert.ok(xmlOutput.includes('Georgian AI Tech Talk'));
-assert.ok(xmlOutput.includes('<![CDATA['));
-console.log('   ✓ XML Formatter OK');
-
-const mdOutput = formatBundle({
-  sources: sampleSources,
-  format: 'markdown',
-  promptInstruction: venicePromptKa,
-  lang: 'ka'
-});
-assert.ok(mdOutput.includes('# 📦 CopyAll Context Bundle'));
-assert.ok(mdOutput.includes('Source [1/2]'));
-console.log('   ✓ Markdown Formatter OK');
-
-const jsonOutput = formatBundle({
-  sources: sampleSources,
-  format: 'json',
-  promptInstruction: venicePromptKa,
-  lang: 'ka'
-});
-const parsedJson = JSON.parse(jsonOutput);
-assert.strictEqual(parsedJson.totalSources, 2);
-assert.strictEqual(parsedJson.sources[0].type, 'youtube');
-console.log('   ✓ JSON Formatter OK');
-
-// 3. Test Token Estimator & Auto-Chunker
-console.log('3. Testing Multilingual Token Estimator & Auto-Chunker...');
-const latinText = 'Hello world! This is a simple test sentence for token estimation.';
-const latinMetrics = estimateMetrics(latinText);
-assert.ok(latinMetrics.tokens > 0 && latinMetrics.words === 11);
-
-const georgianText = 'გამარჯობა მსოფლიო! ეს არის ქართული ტექსტი ტოკენების მთვლელის შესამოწმებლად.';
-const geoMetrics = estimateMetrics(georgianText);
-assert.ok(geoMetrics.tokens > 0 && geoMetrics.words === 9);
-
-// Test splitting into chunks
-const longParagraphs = [];
-for (let i = 1; i <= 30; i++) {
-  longParagraphs.push(`სექცია #${i}: ეს არის საკმაოდ გრძელი სატესტო აბზაცი, რათა შევამოწმოთ ნაწილებად დაყოფა.`);
 }
-const longText = longParagraphs.join('\n\n');
-const chunks = splitIntoChunks(longText, 100, 'ka');
-assert.ok(chunks.length > 1, `Expected multiple chunks, got ${chunks.length}`);
-assert.ok(chunks[0].startsWith('[ნაწილი 1/'));
-assert.ok(chunks[chunks.length - 1].startsWith(`[ნაწილი ${chunks.length}/${chunks.length}`));
-// 4. Test WebVTT parser
-console.log('4. Testing WebVTT Video Subtitle Parser...');
-const sampleVtt = `WEBVTT
-Kind: captions
-Language: en
 
-00:00:01.000 --> 00:00:03.500
-<c.colorE5E5E5>Welcome back to the channel,</c>
+// ==========================================
+// 1. i18n Key Parity & Interpolation
+// ==========================================
+runTest('i18n: ka & en dictionaries have identical key sets and valid interpolation', () => {
+  const kaKeys = Object.keys(translations.ka).sort();
+  const enKeys = Object.keys(translations.en).sort();
+  assert.deepEqual(kaKeys, enKeys, 'Mismatch between ka and en i18n keys');
 
-00:00:03.500 --> 00:00:06.200
-today we are analyzing AI models.
+  for (const k of kaKeys) {
+    assert.ok(typeof translations.ka[k] === 'string' && translations.ka[k].length > 0, `Empty ka key: ${k}`);
+    assert.ok(typeof translations.en[k] === 'string' && translations.en[k].length > 0, `Empty en key: ${k}`);
+  }
 
-00:00:06.200 --> 00:00:08.000
-today we are analyzing AI models.
-`;
+  assert.equal(getTranslation('en', 'toast_copied_part', { num: 2, total: 5 }), 'Part 2/5 copied to clipboard! ✅');
+  assert.equal(getTranslation('ka', 'x_status_harvesting', { count: 42 }), 'მიმდინარეობს შეგროვება ⚡ (42)');
+});
 
-function testParseVtt(raw, withTimestamps) {
-  const lines = raw.split(/\r?\n/);
-  const res = [];
-  let ts = '';
-  let last = '';
-  const re = /(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})/;
-  for (const line of lines) {
-    const l = line.trim();
-    if (!l || l.startsWith('WEBVTT') || l.startsWith('Kind:') || l.startsWith('Language:')) continue;
-    const m = l.match(re);
-    if (m) {
-      ts = `[${m[2]}:${m[3]}]`;
-      continue;
+// ==========================================
+// 2. Settings Defaults & X Limit Cap Mapping
+// ==========================================
+runTest('settings: Infinity xTargetLimit maps to 500 one-click cap and preserves flags', () => {
+  const optsDefault = buildExtractionOptions(DEFAULT_SETTINGS);
+  assert.equal(optsDefault.xTargetCount, 500);
+  assert.equal(optsDefault.includeMetadata, true);
+  assert.equal(optsDefault.xIncludeMultimedia, true);
+  assert.equal(optsDefault.xVideoTranscripts, true);
+
+  const optsCustom = buildExtractionOptions({
+    ...DEFAULT_SETTINGS,
+    xTargetLimit: '100',
+    includeMetadata: false,
+    xIncludeMultimedia: false,
+    xVideoTranscripts: false,
+    ytMaxComments: 200
+  });
+  assert.equal(optsCustom.xTargetCount, 100);
+  assert.equal(optsCustom.includeMetadata, false);
+  assert.equal(optsCustom.xIncludeMultimedia, false);
+  assert.equal(optsCustom.xVideoTranscripts, false);
+  assert.equal(optsCustom.ytMaxComments, 200);
+});
+
+// ==========================================
+// 3. Formatters: CDATA Escaping & Metadata Flag
+// ==========================================
+runTest('formatters: escapes ]]> inside XML CDATA and respects includeMetadata toggle', () => {
+  const sampleSources = [
+    {
+      type: 'web',
+      title: 'Test & <Page>',
+      url: 'https://example.com/article?a=1&b=2',
+      content: 'Before ]]> After\nSecond line'
     }
-    const clean = l.replace(/<[^>]+>/g, '').trim();
-    if (!clean || clean === last) continue;
-    last = clean;
-    res.push(withTimestamps ? `${ts} ${clean}` : clean);
+  ];
+
+  const xmlWithMeta = formatBundle({
+    sources: sampleSources,
+    format: 'xml',
+    promptInstruction: 'Summarize cleanly.',
+    lang: 'en',
+    includeMetadata: true
+  });
+  assert.ok(xmlWithMeta.includes('<source index="1" type="web" url="https://example.com/article?a=1&amp;b=2">'));
+  assert.ok(xmlWithMeta.includes('<title>Test &amp; &lt;Page&gt;</title>'));
+  assert.ok(xmlWithMeta.includes(']]]]><![CDATA[>'));
+  assert.ok(!xmlWithMeta.includes('<![CDATA[\nBefore ]]> After'));
+
+  const xmlNoMeta = formatBundle({
+    sources: sampleSources,
+    format: 'xml',
+    promptInstruction: '',
+    lang: 'en',
+    includeMetadata: false
+  });
+  assert.ok(!xmlNoMeta.includes('url="'));
+  assert.ok(!xmlNoMeta.includes('<title>'));
+
+  const mdNoMeta = formatBundle({
+    sources: sampleSources,
+    format: 'markdown',
+    promptInstruction: '',
+    lang: 'en',
+    includeMetadata: false
+  });
+  assert.ok(!mdNoMeta.includes('**URL:**'));
+
+  const jsonParsed = JSON.parse(
+    formatBundle({
+      sources: sampleSources,
+      format: 'json',
+      promptInstruction: 'Analyze',
+      lang: 'en',
+      includeMetadata: false
+    })
+  );
+  assert.equal(jsonParsed.sources.length, 1);
+  assert.equal(jsonParsed.sources[0].url, undefined);
+  assert.equal(getPromptInstruction('custom', 'My custom ask', 'en'), 'My custom ask');
+});
+
+// ==========================================
+// 4. Chunker: Unicode Counting & Oversized Single-Paragraph Split
+// ==========================================
+runTest('chunker: counts code points accurately and keeps oversized chunks under maxTokens', () => {
+  const emojiMetrics = estimateMetrics('😀 𝕏 hello');
+  assert.equal(emojiMetrics.chars, 9);
+  assert.equal(emojiMetrics.words, 3);
+
+  // Single massive 60,000-char unbroken block with no double newlines
+  const hugeParagraph = 'Sentence with several clear words inside it for testing chunking bounds. '.repeat(850);
+  const maxTokens = 2000;
+  const chunks = splitIntoChunks(hugeParagraph, maxTokens, 'en');
+
+  assert.ok(chunks.length > 5, `Expected multiple chunks, got ${chunks.length}`);
+  for (const chunk of chunks) {
+    const tokens = estimateMetrics(chunk).tokens;
+    assert.ok(
+      tokens <= maxTokens,
+      `Chunk exceeded maxTokens budget (${tokens} > ${maxTokens})`
+    );
   }
-  return res.join(withTimestamps ? '\n' : ' ');
+});
+
+// ==========================================
+// 5. Real content-utils.js: VTT, Timestamps, domToMarkdown & buildXExtractionResult
+// ==========================================
+function loadContentUtils() {
+  const code = fs.readFileSync(path.join(ROOT, 'chrome-extension/content/content-utils.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    URL
+  };
+  vm.runInNewContext(code, sandbox, { filename: 'content-utils.js' });
+  return sandbox.globalThis.__COPYALL_UTILS__;
 }
 
-const vttClean = testParseVtt(sampleVtt, false);
-assert.strictEqual(vttClean, 'Welcome back to the channel, today we are analyzing AI models.');
-console.log('   ✓ WebVTT Parser OK (cleaned tags & deduplicated rolling cues)');
+function makeMockNode({ nodeType = 1, tagName = 'DIV', textContent = '', attrs = {}, children = [] } = {}) {
+  const node = {
+    nodeType,
+    tagName,
+    textContent,
+    className: attrs.class || '',
+    id: attrs.id || '',
+    childNodes: children,
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+    },
+    hasAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(attrs, name);
+    },
+    querySelectorAll() {
+      return [];
+    },
+    querySelector(sel) {
+      if (sel === 'code') {
+        return children.find((c) => c.tagName === 'CODE') || null;
+      }
+      return null;
+    }
+  };
+  return node;
+}
 
-// 5. Test Rich 𝕏 Multimedia, Link Cards, Polls & Deep Comments Formatting
-console.log('5. Testing Rich 𝕏 Multimedia, Link Cards, Polls & Deep Comments...');
-const richXSource = {
-  type: 'x',
-  title: 'X AI Research List',
-  url: 'https://x.com/i/lists/123456789',
-  metadata: { tweetCount: 1, isList: true },
-  content: `## 𝕏 List Feed: X AI Research List
-- **URL:** https://x.com/i/lists/123456789
-- **Total Posts Extracted:** 1
----
+runTest('content-utils: parseVttToText & formatTimestampMs work on real production helpers', () => {
+  const utils = loadContentUtils();
 
-### 📌 Post #1 by Greg Brockman (@gdb)
-*Time: 2026-11-11T12:00:00Z* | [Link](https://x.com/gdb/status/987654321)
-*Metrics: 💬 84 Replies | 🔁 210 Retweets | ❤️ 1.5K Likes | 🔖 340 Bookmarks | 👁️ 45.2K Views*
+  const vtt = [
+    'WEBVTT',
+    'Kind: captions',
+    '',
+    'NOTE comment block ignored',
+    '',
+    '00:00:01.000 --> 00:00:03.500 align:start',
+    'Hello <00:00:01.500><c>world</c> from &amp; testing',
+    '',
+    '00:00:03.500 --> 00:00:05.000',
+    'Hello world from & testing',
+    '',
+    '00:01:05.200 --> 00:01:08.000',
+    'Second subtitle line'
+  ].join('\n');
 
-Excited to announce our new model release! Full technical report: https://openai.com/index/research-report
+  assert.equal(utils.parseVttToText(vtt, false), 'Hello world from & testing Second subtitle line');
+  const withTs = utils.parseVttToText(vtt, true);
+  assert.ok(withTs.includes('[00:01] Hello world from & testing'));
+  assert.ok(withTs.includes('[01:05] Second subtitle line'));
 
-#### 🖼️ Multimedia & Attachments (2):
-- **Photo 1:** https://pbs.twimg.com/media/test_photo.jpg *(Alt: Benchmark chart showing accuracy)*
-- **Video:** [Direct Stream](https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/sample.mp4)
-  - *Duration:* 82s
-  - *Poster:* https://pbs.twimg.com/media/poster.jpg
-
-🎬 **Video Transcript / Subtitles:**
-Here is a demonstration of our new reasoning engine in real-time.
-
-🔗 **Link Preview Card:** [New Research Report](https://openai.com/index/research-report) — *openai.com*
-> Breakthroughs in reasoning models and multimodal synthetic data.
-
-📊 **Poll Options:**
-- Excited: (1240 votes)
-- Will test soon: (512 votes)
-
-#### 💬 Comments & Replies (2):
-1. **Andrej Karpathy (@karpathy)** *2026-11-11T12:15:00Z*:
-   Very clean benchmark results. Congratulations team!
-2. **Yann LeCun (@ylecun)** *2026-11-11T12:30:00Z*:
-   Interesting approach to synthetic planning data.
----`
-};
-
-const xBundleMd = formatBundle({
-  sources: [richXSource],
-  format: 'markdown',
-  promptInstruction: 'Analyze the latest AI announcements.',
-  lang: 'en'
+  assert.equal(utils.formatTimestampMs(0), '[00:00]');
+  assert.equal(utils.formatTimestampMs(65000), '[01:05]');
+  assert.equal(utils.formatTimestampMs(3665000), '[1:01:05]');
 });
 
-assert.ok(xBundleMd.includes('Greg Brockman (@gdb)'));
-assert.ok(xBundleMd.includes('https://pbs.twimg.com/media/test_photo.jpg'));
-assert.ok(xBundleMd.includes('Benchmark chart showing accuracy'));
-assert.ok(xBundleMd.includes('[Direct Stream](https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/sample.mp4)'));
-assert.ok(xBundleMd.includes('Video Transcript / Subtitles:'));
-assert.ok(xBundleMd.includes('Link Preview Card:'));
-assert.ok(xBundleMd.includes('Poll Options:'));
-assert.ok(xBundleMd.includes('Comments & Replies (2):'));
-assert.ok(xBundleMd.includes('Andrej Karpathy (@karpathy)'));
-assert.ok(xBundleMd.includes('Yann LeCun (@ylecun)'));
+runTest('content-utils: domToMarkdown strips UI buttons and formats headings/code fences', () => {
+  const utils = loadContentUtils();
 
-console.log('   ✓ Rich 𝕏 Multimedia & Deep Comments OK (all photos, alt-text, direct video, subtitles, cards & replies verified)');
+  const root = makeMockNode({
+    tagName: 'DIV',
+    children: [
+      makeMockNode({
+        tagName: 'H2',
+        children: [makeMockNode({ nodeType: 3, textContent: 'Section Title' })]
+      }),
+      makeMockNode({
+        tagName: 'BUTTON',
+        children: [makeMockNode({ nodeType: 3, textContent: 'Copy code' })]
+      }),
+      makeMockNode({
+        tagName: 'PRE',
+        children: [
+          makeMockNode({
+            tagName: 'CODE',
+            attrs: { class: 'language-js' },
+            textContent: 'const x = 1;'
+          })
+        ]
+      }),
+      makeMockNode({
+        tagName: 'P',
+        children: [makeMockNode({ nodeType: 3, textContent: 'Clean paragraph text.' })]
+      })
+    ]
+  });
 
-// 6. Test Single Post Mode (MAIN POST vs DISCUSSION & REPLIES)
-console.log('6. Testing Single 𝕏 Post Thread Delineation (MAIN POST vs DISCUSSION & REPLIES)...');
-const singlePostSource = {
-  type: 'x',
-  title: 'Elon Musk on X: "Grok 3 release date"',
-  url: 'https://x.com/elonmusk/status/1880000000000000000',
-  metadata: { tweetCount: 1, replyCount: 2, isList: false, isThread: true, focalTweetId: '1880000000000000000' },
-  content: `## 𝕏 Post & Discussion Thread: Elon Musk on X: "Grok 3 release date"
-- **URL:** https://x.com/elonmusk/status/1880000000000000000
-- **Mode:** Single Post & Discussion View
-- **Author:** Elon Musk (@elonmusk)
-- **Total Discussion Comments Extracted:** 2
----
-
-### 🎯 MAIN POST by Elon Musk (@elonmusk)
-*Time: 2026-11-11T10:00:00Z* | [Link](https://x.com/elonmusk/status/1880000000000000000)
-*Metrics: 💬 4.2K Replies | 🔁 12K Retweets | ❤️ 85K Likes | 🔖 3.1K Bookmarks | 👁️ 2.4M Views*
-
-Grok 3 training is almost complete. It will be released soon.
-
-#### 🖼️ Multimedia & Attachments (1):
-- **Photo 1:** https://pbs.twimg.com/media/supercluster.jpg *(Alt: Colossus 100k H100 cluster)*
-
----
-
-### 💬 DISCUSSION & REPLIES (2 comments extracted)
-
-#### 💬 Reply #1 by Whole Mars Catalog (@WholeMarsBlog)
-*Time: 2026-11-11T10:05:00Z* | [Link](https://x.com/WholeMarsBlog/status/1880000000000000001)
-*Metrics: 💬 45 Replies | 🔁 80 Retweets | ❤️ 1.2K Likes*
-
-Will it be available to all Premium users on day 1?
-
----
-#### 💬 Reply #2 by DogeDesigner (@cb_doge)
-*Time: 2026-11-11T10:10:00Z* | [Link](https://x.com/cb_doge/status/1880000000000000002)
-*Metrics: 💬 12 Replies | 🔁 30 Retweets | ❤️ 600 Likes*
-
-Can't wait!
-
----`
-};
-
-const singlePostBundle = formatBundle({
-  sources: [singlePostSource],
-  format: 'markdown',
-  promptInstruction: 'Analyze the conversation context.',
-  lang: 'en'
+  const md = utils.domToMarkdown(root, { includeLinks: true, includeTables: true }, 'https://example.com');
+  assert.ok(md.includes('## Section Title'));
+  assert.ok(md.includes('```js\nconst x = 1;\n```'));
+  assert.ok(md.includes('Clean paragraph text.'));
+  assert.ok(!md.includes('Copy code'));
 });
 
-assert.ok(singlePostBundle.includes('🎯 MAIN POST by Elon Musk (@elonmusk)'));
-assert.ok(singlePostBundle.includes('💬 DISCUSSION & REPLIES (2 comments extracted)'));
-assert.ok(singlePostBundle.includes('Reply #1 by Whole Mars Catalog (@WholeMarsBlog)'));
-assert.ok(singlePostBundle.includes('Reply #2 by DogeDesigner (@cb_doge)'));
-assert.ok(singlePostBundle.includes('Single Post & Discussion View'));
-console.log('   ✓ Single 𝕏 Post & Discussion Thread Delineation OK');
+runTest('content-utils: buildXExtractionResult respects multimedia/transcript toggles & thread filtering', () => {
+  const utils = loadContentUtils();
+  const sampleTweets = [
+    {
+      id: '100',
+      conversationId: '100',
+      authorName: 'Alice',
+      handle: '@alice',
+      permalink: 'https://x.com/alice/status/100',
+      timestamp: '2026-01-01T10:00:00Z',
+      displayTime: 'Jan 1',
+      text: 'Main tweet body',
+      metrics: { likes: '12', replies: '2', retweets: '1', bookmarks: '0', views: '300' },
+      media: [{ type: 'photo', url: 'https://pbs.twimg.com/img.jpg', altText: 'chart' }],
+      card: { title: 'Spec', url: 'https://example.com/spec', domain: 'example.com' },
+      videoTranscript: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nSpoken audio',
+      replies: [
+        {
+          id: '101',
+          conversationId: '100',
+          authorName: 'Bob',
+          handle: '@bob',
+          text: 'Great point',
+          timestamp: '2026-01-01T10:05:00Z',
+          media: []
+        }
+      ]
+    },
+    {
+      id: '101',
+      conversationId: '100',
+      inReplyToId: '100',
+      authorName: 'Bob',
+      handle: '@bob',
+      text: 'Great point',
+      timestamp: '2026-01-01T10:05:00Z',
+      media: []
+    },
+    {
+      id: '999',
+      conversationId: '999',
+      authorName: 'Recommended Noise',
+      handle: '@other',
+      text: 'Who to follow noise tweet',
+      timestamp: '2026-01-01T09:00:00Z',
+      media: []
+    }
+  ];
 
-console.log('\n🎉 ALL AUTOMATED TESTS PASSED SUCCESSFULLY! 🚀');
+  // Timeline with multimedia & transcripts disabled
+  const timelineDisabled = utils.buildXExtractionResult({
+    tweets: sampleTweets,
+    focalTweetId: null,
+    title: 'Feed',
+    url: 'https://x.com/home',
+    isList: false,
+    options: {
+      includeMetadata: true,
+      xIncludeMultimedia: false,
+      xVideoTranscripts: false,
+      xFetchListComments: true
+    }
+  });
+  assert.ok(!timelineDisabled.content.includes('Multimedia & Attachments'));
+  assert.ok(!timelineDisabled.content.includes('Link Preview Card'));
+  assert.ok(!timelineDisabled.content.includes('Spoken audio'));
+  assert.ok(timelineDisabled.content.includes('Main tweet body'));
+
+  // Focal status thread isolates focal tweet + discussion replies and excludes unrelated tweets
+  const threadEnabled = utils.buildXExtractionResult({
+    tweets: sampleTweets,
+    focalTweetId: '100',
+    title: 'Alice post',
+    url: 'https://x.com/alice/status/100',
+    isList: false,
+    options: {
+      includeMetadata: true,
+      xIncludeMultimedia: true,
+      xVideoTranscripts: true,
+      xFetchListComments: true
+    }
+  });
+  assert.equal(threadEnabled.metadata.isThread, true);
+  assert.equal(threadEnabled.metadata.focalTweetId, '100');
+  assert.ok(threadEnabled.content.includes('Main tweet body'));
+  assert.ok(threadEnabled.content.includes('Spoken audio'));
+  assert.ok(threadEnabled.content.includes('Great point'));
+  assert.ok(!threadEnabled.content.includes('Who to follow noise tweet'));
+});
+
+// ==========================================
+// 6. Real page-bridge.js: GraphQL Normalization, Route Isolation & VTT Matching
+// ==========================================
+function loadPageBridgeInternals() {
+  const code = fs.readFileSync(path.join(ROOT, 'chrome-extension/content/page-bridge.js'), 'utf8');
+  const mockEl = () => ({
+    setAttribute() {},
+    remove() {}
+  });
+  const doc = {
+    documentElement: { setAttribute() {}, removeAttribute() {} },
+    body: null,
+    head: null,
+    cookie: '',
+    getElementById: () => null,
+    createElement: mockEl,
+    querySelectorAll: () => []
+  };
+  const win = {
+    location: { href: 'https://x.com/i/lists/123', hostname: 'x.com', pathname: '/i/lists/123' },
+    history: { pushState() {}, replaceState() {} },
+    fetch: async () => ({ clone: () => ({ text: async () => '' }), text: async () => '' }),
+    XMLHttpRequest: function MockXHR() {},
+    addEventListener() {},
+    postMessage() {}
+  };
+  win.XMLHttpRequest.prototype = {
+    open() {},
+    setRequestHeader() {},
+    send() {}
+  };
+
+  const sandbox = {
+    globalThis: {},
+    window: win,
+    document: doc,
+    location: win.location,
+    history: win.history,
+    XMLHttpRequest: win.XMLHttpRequest,
+    fetch: win.fetch,
+    setTimeout,
+    clearTimeout,
+    URL
+  };
+  sandbox.globalThis.window = win;
+  vm.runInNewContext(code, sandbox, { filename: 'page-bridge.js' });
+  return sandbox.globalThis.__COPYALL_BRIDGE_INTERNALS__;
+}
+
+runTest('page-bridge: normalizes GraphQL tweets, links VTT subtitles, and isolates addToRoute: false', () => {
+  const internals = loadPageBridgeInternals();
+  const { normalizeGraphQLTweet, parseGraphQLTree, matchCachedSubtitlesToTweet, xStore } = internals;
+
+  const vttUrl = 'https://video.twimg.com/amplify_video/555123456/pl/en.vtt';
+  const rawTweet = {
+    __typename: 'Tweet',
+    rest_id: '555123456',
+    core: {
+      user_results: {
+        result: {
+          legacy: { name: 'Ada Lovelace', screen_name: 'ada' }
+        }
+      }
+    },
+    note_tweet: {
+      note_tweet_results: {
+        result: { text: 'Full untruncated long-form note tweet text!' }
+      }
+    },
+    legacy: {
+      full_text: 'Truncated...',
+      created_at: 'Thu Jan 01 12:00:00 +0000 2026',
+      reply_count: 3,
+      retweet_count: 4,
+      favorite_count: 10,
+      entities: { urls: [] },
+      extended_entities: {
+        media: [
+          {
+            type: 'video',
+            media_key: '13_999888',
+            media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/999/img.jpg',
+            video_info: {
+              duration_millis: 12000,
+              variants: [
+                { content_type: 'video/mp4', bitrate: 832000, url: 'https://video.twimg.com/vid/555123456/720.mp4' },
+                { content_type: 'text/vtt', url: vttUrl }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  };
+
+  const normalized = normalizeGraphQLTweet(rawTweet);
+  assert.ok(normalized);
+  assert.equal(normalized.id, '555123456');
+  assert.equal(normalized.handle, '@ada');
+  assert.equal(normalized.text, 'Full untruncated long-form note tweet text!');
+  assert.equal(normalized.media.length, 1);
+  assert.equal(normalized.media[0].durationSec, 12);
+
+  // VTT subtitle matching (including query-string tolerance)
+  xStore.subtitlesByUrl.set(
+    `${vttUrl}?tag=16`,
+    'WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nVideo caption matched'
+  );
+  matchCachedSubtitlesToTweet(normalized);
+  const matchedVtt = xStore.subtitlesByTweetId.get('555123456');
+  assert.ok(matchedVtt && matchedVtt.includes('Video caption matched'));
+
+  // Feed ingestion adds to routeTweetIds
+  parseGraphQLTree({ data: { result: rawTweet } }, { addToRoute: true });
+  assert.equal(xStore.routeTweetIds.has('555123456'), true);
+
+  // Background TweetDetail reply fetch with addToRoute: false does NOT pollute routeTweetIds
+  const replyTweet = {
+    __typename: 'Tweet',
+    rest_id: '777888999',
+    core: {
+      user_results: { result: { legacy: { name: 'Commenter', screen_name: 'reply_user' } } }
+    },
+    legacy: {
+      full_text: 'Background fetched reply',
+      in_reply_to_status_id_str: '555123456',
+      created_at: 'Thu Jan 01 12:05:00 +0000 2026'
+    }
+  };
+
+  parseGraphQLTree({ data: { result: replyTweet } }, { addToRoute: false });
+  assert.equal(xStore.tweets.has('777888999'), true);
+  assert.equal(xStore.routeTweetIds.has('777888999'), false);
+  assert.equal(xStore.repliesByParentId.get('555123456').has('777888999'), true);
+});

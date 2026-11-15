@@ -1,8 +1,8 @@
 /**
- * CopyAll AI - Content Script Bundle (Self-Contained)
- * Handles: YouTube Deep Extraction (with Transcript Auto-Opener),
- * 𝕏 (Twitter) GraphQL + Virtual-DOM Harvester (with Full Multimedia, Video Transcripts & List Comments),
- * AI Chat Migrator, and Smart Web Article Extraction.
+ * CopyAll AI - Content Script Bundle
+ * Handles: YouTube Deep Extraction (with SPA-safe playerData & Transcript Auto-Opener),
+ * 𝕏 (Twitter) GraphQL + Virtual-DOM Harvester (Multimedia, VTT Subtitles & Comments),
+ * AI Chat Migrator (with Markdown Code Block Preservation), and Smart Web Article Extraction.
  */
 
 (function () {
@@ -11,56 +11,52 @@
   }
   window.__COPYALL_AI_LOADED__ = true;
 
-  // Guarantee MAIN-world page-bridge is loaded
-  if (!document.documentElement.getAttribute('data-copyall-bridge')) {
-    try {
-      const script = document.createElement('script');
-      script.src = chrome.runtime.getURL('content/page-bridge.js');
-      script.onload = () => script.remove();
-      (document.head || document.documentElement).appendChild(script);
-    } catch (e) {}
-  }
+  const api = typeof browser !== 'undefined' ? browser : chrome;
+  const utils = globalThis.__COPYALL_UTILS__ || {};
+  const {
+    parseVttToText = (raw) => raw || '',
+    formatTimestampMs = () => '',
+    domToMarkdown = (el) => el?.innerText?.trim() || '',
+    buildXExtractionResult
+  } = utils;
 
   // ==========================================
-  // WebVTT (.vtt) Subtitle Parser Helper
+  // Bridge Promise Communication Helper
   // ==========================================
-  function parseVttToText(vttRaw, includeTimestamps = false) {
-    if (!vttRaw || typeof vttRaw !== 'string') return '';
-    const lines = vttRaw.split(/\r?\n/);
-    const parsedLines = [];
-    let currentTimestamp = '';
-    let lastLineText = '';
+  function sendBridgeCommand(requestAction, doneAction, payload = {}, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          resolve(null);
+        }
+      }, timeoutMs);
 
-    const timestampRegex = /(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{2}):(\d{2})\.(\d{3})/;
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line || line.startsWith('WEBVTT') || line.startsWith('NOTE') || line.startsWith('STYLE')) {
-        continue;
+      function onMsg(event) {
+        if (event.source !== window) return;
+        if (!event.data || event.data.action !== doneAction) return;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          resolve(event.data);
+        }
       }
 
-      const match = line.match(timestampRegex);
-      if (match) {
-        const min = match[2];
-        const sec = match[3];
-        currentTimestamp = `[${min}:${sec}]`;
-        continue;
+      window.addEventListener('message', onMsg);
+      try {
+        window.postMessage({ action: requestAction, ...payload }, '*');
+      } catch (e) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          resolve(null);
+        }
       }
-
-      const cleanText = line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-      if (!cleanText || cleanText === lastLineText) {
-        continue;
-      }
-
-      lastLineText = cleanText;
-      if (includeTimestamps && currentTimestamp) {
-        parsedLines.push(`${currentTimestamp} ${cleanText}`);
-      } else {
-        parsedLines.push(cleanText);
-      }
-    }
-
-    return parsedLines.join(includeTimestamps ? '\n' : ' ');
+    });
   }
 
   // Read dump from MAIN-world page-bridge
@@ -77,17 +73,71 @@
   // ==========================================
   // X (Twitter) Auto-Scroll Harvester Engine
   // ==========================================
+  function mergeTweetData(existing, incoming) {
+    if (!existing) return incoming;
+    if (!incoming) return existing;
+
+    // Prefer longer/non-empty GraphQL text over truncated DOM text
+    const text =
+      incoming.text && (!existing.text || incoming.text.length >= existing.text.length)
+        ? incoming.text
+        : existing.text || incoming.text || '';
+
+    // Prefer numeric GraphQL metrics when available
+    const mergedMetrics = { ...(existing.metrics || {}) };
+    if (incoming.metrics) {
+      for (const [k, v] of Object.entries(incoming.metrics)) {
+        const existingIsNum = typeof mergedMetrics[k] === 'number' && mergedMetrics[k] > 0;
+        const incomingIsNum = typeof v === 'number';
+        if (incomingIsNum || (!existingIsNum && v)) {
+          mergedMetrics[k] = v;
+        }
+      }
+    }
+
+    return {
+      ...existing,
+      ...incoming,
+      text,
+      metrics: mergedMetrics,
+      media:
+        incoming.media && incoming.media.length >= (existing.media?.length || 0)
+          ? incoming.media
+          : existing.media || [],
+      card: incoming.card || existing.card || null,
+      poll: incoming.poll || existing.poll || null,
+      quotedTweet: incoming.quotedTweet || existing.quotedTweet || null,
+      videoTranscript: incoming.videoTranscript || existing.videoTranscript || '',
+      replies:
+        incoming.replies && incoming.replies.length >= (existing.replies?.length || 0)
+          ? incoming.replies
+          : existing.replies || [],
+      _fromDom: Boolean(existing._fromDom || incoming._fromDom)
+    };
+  }
+
   class XHarvester {
     constructor() {
+      this.currentRoute = `${location.pathname}${location.search}`;
       this.collected = new Map();
       this.isHarvesting = false;
       this.intervalId = null;
       this.observer = null;
-      this.hudEl = null;
+      this.harvestTimer = null;
       this.targetCount = Infinity;
+      this.lastHudState = '';
+    }
+
+    ensureCurrentRoute() {
+      const nowRoute = `${location.pathname}${location.search}`;
+      if (nowRoute !== this.currentRoute) {
+        this.currentRoute = nowRoute;
+        this.collected.clear();
+      }
     }
 
     getStatus() {
+      this.ensureCurrentRoute();
       return {
         isHarvesting: this.isHarvesting,
         count: this.collected.size,
@@ -96,6 +146,7 @@
     }
 
     start(targetCount = Infinity) {
+      this.ensureCurrentRoute();
       if (this.isHarvesting) return;
       this.isHarvesting = true;
       this.targetCount = targetCount;
@@ -103,10 +154,24 @@
       this.createOrUpdateHUD();
       this.harvestVisible();
 
-      this.observer = new MutationObserver(() => {
-        this.harvestVisible();
+      const observeRoot = document.querySelector('main') || document.body;
+      this.observer = new MutationObserver((mutations) => {
+        // Ignore mutations triggered by our own HUD or store dump
+        const hasExternalMutation = mutations.some((m) => {
+          const target = m.target;
+          if (!target || !target.closest) return true;
+          return !target.closest('#copyall-x-hud') && target.id !== 'copyall-x-store-dump';
+        });
+        if (!hasExternalMutation) return;
+
+        if (!this.harvestTimer) {
+          this.harvestTimer = setTimeout(() => {
+            this.harvestTimer = null;
+            if (this.isHarvesting) this.harvestVisible();
+          }, 180);
+        }
       });
-      this.observer.observe(document.body, { childList: true, subtree: true });
+      this.observer.observe(observeRoot, { childList: true, subtree: true });
 
       this.intervalId = setInterval(() => {
         if (!this.isHarvesting) return;
@@ -130,6 +195,10 @@
         clearInterval(this.intervalId);
         this.intervalId = null;
       }
+      if (this.harvestTimer) {
+        clearTimeout(this.harvestTimer);
+        this.harvestTimer = null;
+      }
       if (this.observer) {
         this.observer.disconnect();
         this.observer = null;
@@ -147,17 +216,22 @@
       this.removeHUD();
     }
 
-    harvestVisible() {
-      try {
-        window.postMessage({ action: 'COPYALL_INSPECT_X_TWEETS' }, '*');
-      } catch (e) {}
+    harvestVisible({ syncBridge = true } = {}) {
+      this.ensureCurrentRoute();
 
-      // 1. Incorporate any tweets captured via GraphQL in MAIN-world dump
+      if (syncBridge) {
+        try {
+          window.postMessage({ action: 'COPYALL_INSPECT_X_TWEETS' }, '*');
+        } catch (e) {}
+      }
+
+      // 1. Incorporate & update tweets captured via GraphQL in MAIN-world dump
       const dumped = getStoreDumpTweets();
       if (Array.isArray(dumped)) {
-        dumped.forEach(t => {
-          if (t && t.id && !this.collected.has(t.id)) {
-            this.collected.set(t.id, t);
+        dumped.forEach((t) => {
+          if (t && t.id) {
+            const merged = mergeTweetData(this.collected.get(t.id), t);
+            this.collected.set(t.id, merged);
           }
         });
       }
@@ -168,13 +242,9 @@
         try {
           const tweet = this.parseTweet(art);
           if (tweet && tweet.id) {
-            // If already present, merge rich fields
-            if (this.collected.has(tweet.id)) {
-              const existing = this.collected.get(tweet.id);
-              this.collected.set(tweet.id, { ...existing, ...tweet });
-            } else {
-              this.collected.set(tweet.id, tweet);
-            }
+            tweet._fromDom = true;
+            const merged = mergeTweetData(this.collected.get(tweet.id), tweet);
+            this.collected.set(tweet.id, merged);
           }
         } catch (e) {}
       });
@@ -197,7 +267,6 @@
         handle = textParts.find((p) => p.startsWith('@')) || '';
       }
 
-      // Check for MAIN-world React Fiber / GraphQL metadata on article
       let fiberMeta = null;
       const metaAttr = el.getAttribute('data-copyall-x-meta');
       if (metaAttr) {
@@ -206,7 +275,6 @@
         } catch (e) {}
       }
 
-      // Full text extraction
       const tweetTextEl = el.querySelector('[data-testid="tweetText"]');
       let text = '';
       if (fiberMeta && fiberMeta.text) {
@@ -219,7 +287,6 @@
         text = clone.innerText.trim();
       }
 
-      // Quoted tweet check
       let quotedText = '';
       let quotedAuthor = '';
       const quoteContainer = el.querySelector('div[role="link"] [data-testid="tweetText"]');
@@ -229,7 +296,6 @@
         if (quoteUser) quotedAuthor = quoteUser.innerText.split('\n')[0] || '';
       }
 
-      // Metrics
       const getMetric = (testId) => {
         const btn = el.querySelector(`[data-testid="${testId}"]`);
         if (!btn) return '0';
@@ -249,14 +315,11 @@
         metrics.views = viewEl.innerText.trim();
       }
 
-      // Multimedia Extraction from DOM & Fiber
       const media = fiberMeta?.media ? [...fiberMeta.media] : [];
-
-      // Photos from DOM
       const photos = el.querySelectorAll('[data-testid="tweetPhoto"] img');
-      photos.forEach(img => {
+      photos.forEach((img) => {
         const src = img.src;
-        if (src && !media.some(m => m.url === src)) {
+        if (src && !media.some((m) => m.url === src)) {
           media.push({
             type: 'photo',
             url: src,
@@ -265,13 +328,12 @@
         }
       });
 
-      // Video & GIF from DOM
       const videoEl = el.querySelector('video');
       const hasVideo = !!el.querySelector('[data-testid="videoPlayer"], [data-testid="videoComponent"], video');
       let videoTranscript = fiberMeta?.videoTranscript || '';
-      let mp4Url = fiberMeta?.mp4Url || '';
+      const mp4Url = fiberMeta?.mp4Url || '';
 
-      if (hasVideo && !media.some(m => m.type === 'video' || m.type === 'gif')) {
+      if (hasVideo && !media.some((m) => m.type === 'video' || m.type === 'gif')) {
         const poster = videoEl ? videoEl.poster : '';
         media.push({
           type: 'video',
@@ -282,24 +344,27 @@
         });
       }
 
-      // Video Transcripts / Subtitles
       if (!videoTranscript && videoEl && videoEl.textTracks) {
         for (let i = 0; i < videoEl.textTracks.length; i++) {
           const track = videoEl.textTracks[i];
           if (track.cues && track.cues.length > 0) {
-            videoTranscript = Array.from(track.cues).map(c => c.text).filter(Boolean).join(' ');
+            videoTranscript = Array.from(track.cues)
+              .map((c) => c.text)
+              .filter(Boolean)
+              .join(' ');
             break;
           }
         }
       }
 
-      // Link Preview Cards from DOM
       let card = fiberMeta?.card || null;
       if (!card) {
         const cardWrapper = el.querySelector('[data-testid="card.wrapper"]');
         if (cardWrapper) {
           const cardLink = cardWrapper.querySelector('a[href]')?.href || '';
-          const cardTitle = cardWrapper.querySelector('[data-testid="card.layoutLarge.detail"] div, [data-testid="card.layoutSmall.detail"] div')?.innerText || '';
+          const cardTitle =
+            cardWrapper.querySelector('[data-testid="card.layoutLarge.detail"] div, [data-testid="card.layoutSmall.detail"] div')
+              ?.innerText || '';
           const cardDomain = cardWrapper.querySelector('span[class*="css-"]')?.innerText || '';
           const cardImg = cardWrapper.querySelector('img')?.src || '';
           if (cardTitle || cardLink) {
@@ -308,16 +373,15 @@
         }
       }
 
-      // Polls from DOM
       let poll = fiberMeta?.poll || null;
       if (!poll) {
         const pollContainer = el.querySelector('[data-testid="cardPoll"]');
         if (pollContainer) {
           const options = Array.from(pollContainer.querySelectorAll('div[role="button"], span'))
-            .map(s => s.innerText.trim())
+            .map((s) => s.innerText.trim())
             .filter(Boolean);
           if (options.length > 0) {
-            poll = { choices: options.map(o => ({ label: o, count: '' })) };
+            poll = { choices: options.map((o) => ({ label: o, count: '' })) };
           }
         }
       }
@@ -325,10 +389,13 @@
       const timestamp = timeEl ? timeEl.getAttribute('datetime') : (fiberMeta?.timestamp || '');
       const displayTime = timeEl ? timeEl.innerText.trim() : '';
 
-      const id = statusMatch ? statusMatch[1] : (fiberMeta?.id || permalink || `${handle}_${timestamp}_${text.slice(0, 30)}`);
+      const id = statusMatch
+        ? statusMatch[1]
+        : fiberMeta?.id || permalink || `${handle}_${timestamp}_${text.slice(0, 30)}`;
 
       return {
         id,
+        conversationId: fiberMeta?.conversationId || id,
         permalink,
         authorName,
         handle,
@@ -348,7 +415,13 @@
     }
 
     createOrUpdateHUD() {
+      const hudState = `${this.isHarvesting}:${this.collected.size}`;
       let hud = document.getElementById('copyall-x-hud');
+      if (hud && hudState === this.lastHudState) {
+        return;
+      }
+      this.lastHudState = hudState;
+
       if (!hud) {
         hud = document.createElement('div');
         hud.id = 'copyall-x-hud';
@@ -372,42 +445,53 @@
           gap: 12px;
           user-select: none;
         `;
+
+        const dot = document.createElement('span');
+        dot.id = 'copyall-hud-dot';
+        dot.style.cssText = 'display:inline-block; width:8px; height:8px; border-radius:50%;';
+
+        const label = document.createElement('span');
+        const strong = document.createElement('strong');
+        strong.textContent = 'CopyAll: ';
+        const countSpan = document.createElement('span');
+        countSpan.id = 'copyall-hud-count';
+        label.append(strong, countSpan);
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.id = 'copyall-hud-toggle';
+        toggleBtn.style.cssText =
+          'background:#1E293B; border:1px solid #334155; color:#38BDF8; border-radius:6px; padding:3px 8px; cursor:pointer; font-size:12px; font-weight:600;';
+        toggleBtn.addEventListener('click', () => {
+          if (this.isHarvesting) this.pause();
+          else this.start(this.targetCount);
+        });
+
+        const stopBtn = document.createElement('button');
+        stopBtn.id = 'copyall-hud-stop';
+        stopBtn.textContent = 'Done';
+        stopBtn.style.cssText =
+          'background:#38BDF8; border:none; color:#0B0F19; border-radius:6px; padding:3px 8px; cursor:pointer; font-size:12px; font-weight:700;';
+        stopBtn.addEventListener('click', () => this.pause());
+
+        hud.append(dot, label, toggleBtn, stopBtn);
         document.body.appendChild(hud);
       }
 
-      const statusDot = this.isHarvesting
-        ? '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10B981; box-shadow:0 0 8px #10B981;"></span>'
-        : '<span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#F59E0B;"></span>';
-
-      hud.innerHTML = `
-        ${statusDot}
-        <span><strong>CopyAll:</strong> ${this.collected.size} posts</span>
-        <button id="copyall-hud-toggle" style="background:#1E293B; border:1px solid #334155; color:#38BDF8; border-radius:6px; padding:3px 8px; cursor:pointer; font-size:12px; font-weight:600;">
-          ${this.isHarvesting ? 'Pause' : 'Resume'}
-        </button>
-        <button id="copyall-hud-stop" style="background:#38BDF8; border:none; color:#0B0F19; border-radius:6px; padding:3px 8px; cursor:pointer; font-size:12px; font-weight:700;">
-          Done
-        </button>
-      `;
-
+      const dot = hud.querySelector('#copyall-hud-dot');
+      const countSpan = hud.querySelector('#copyall-hud-count');
       const toggleBtn = hud.querySelector('#copyall-hud-toggle');
-      if (toggleBtn) {
-        toggleBtn.onclick = () => {
-          if (this.isHarvesting) this.pause();
-          else this.start(this.targetCount);
-        };
+      if (dot) {
+        dot.style.background = this.isHarvesting ? '#10B981' : '#F59E0B';
+        dot.style.boxShadow = this.isHarvesting ? '0 0 8px #10B981' : 'none';
       }
-      const stopBtn = hud.querySelector('#copyall-hud-stop');
-      if (stopBtn) {
-        stopBtn.onclick = () => {
-          this.pause();
-        };
-      }
+      if (countSpan) countSpan.textContent = `${this.collected.size} posts`;
+      if (toggleBtn) toggleBtn.textContent = this.isHarvesting ? 'Pause' : 'Resume';
     }
 
     removeHUD() {
       const hud = document.getElementById('copyall-x-hud');
       if (hud) hud.remove();
+      this.lastHudState = '';
     }
   }
 
@@ -416,7 +500,6 @@
   // ==========================================
   // Extractor Routing & Helpers
   // ==========================================
-
   function detectPageType() {
     const host = location.hostname.toLowerCase();
     if (host.includes('youtube.com')) return 'youtube';
@@ -477,35 +560,41 @@
   }
 
   // ==========================================
-  // 1. YouTube Deep Extractor with Transcript Auto-Opener
+  // 1. YouTube Deep Extractor
   // ==========================================
+  function getYouTubeVideoId() {
+    const url = new URL(location.href);
+    const v = url.searchParams.get('v');
+    if (v) return v;
+    const pathMatch = url.pathname.match(/^\/(?:shorts|live|embed)\/([^/?#]+)/);
+    return pathMatch ? pathMatch[1] : null;
+  }
+
+  function getYouTubeDomTranscript(includeTimestamps) {
+    const segs = document.querySelectorAll(
+      'ytd-transcript-segment-renderer, transcript-segment-view-model, .ytwTranscriptSegmentViewModelHost'
+    );
+    if (segs.length === 0) return null;
+
+    const lines = [];
+    segs.forEach((seg) => {
+      const time =
+        seg.querySelector('.segment-timestamp, .ytwTranscriptSegmentViewModelTimestamp')?.innerText?.trim() || '';
+      const text =
+        seg.querySelector('.segment-text, .ytwTranscriptSegmentViewModelText, span[role="text"]')?.innerText?.trim() ||
+        '';
+      if (text) {
+        lines.push(includeTimestamps && time ? `[${time}] ${text}` : text);
+      }
+    });
+    return lines.length > 0 ? lines.join(includeTimestamps ? '\n' : ' ') : null;
+  }
+
   async function autoOpenAndExtractYouTubeTranscript(options) {
-    function getDomSegments() {
-      const segs = document.querySelectorAll(
-        'ytd-transcript-segment-renderer, transcript-segment-view-model, .ytwTranscriptSegmentViewModelHost'
-      );
-      if (segs.length === 0) return null;
-
-      const lines = [];
-      segs.forEach((seg) => {
-        const time =
-          seg.querySelector('.segment-timestamp, .ytwTranscriptSegmentViewModelTimestamp')?.innerText?.trim() || '';
-        const text =
-          seg.querySelector('.segment-text, .ytwTranscriptSegmentViewModelText, span[role="text"]')?.innerText?.trim() ||
-          '';
-        if (text) {
-          lines.push(options.ytTimestamps && time ? `[${time}] ${text}` : text);
-        }
-      });
-      return lines.length > 0 ? lines.join(options.ytTimestamps ? '\n' : ' ') : null;
-    }
-
-    const initial = getDomSegments();
+    const initial = getYouTubeDomTranscript(options.ytTimestamps);
     if (initial) return initial;
 
-    try {
-      window.postMessage({ action: 'COPYALL_YT_OPEN_TRANSCRIPT' }, '*');
-    } catch (e) {}
+    await sendBridgeCommand('COPYALL_YT_OPEN_TRANSCRIPT', 'COPYALL_YT_OPEN_TRANSCRIPT_DONE', {}, 500);
 
     const expandButtons = document.querySelectorAll(
       'tp-yt-paper-button#expand, #description-inline-expander #expand, ytd-text-inline-expander #expand, button#expand'
@@ -521,7 +610,7 @@
       'ytd-video-description-transcript-section-renderer yt-button-shape button',
       'button[aria-label*="transcript" i]',
       'button[aria-label*="ტრანსკრიპტ" i]',
-      'button[aria-label*="расшиფrovk" i]'
+      'button[aria-label*="расшифровк" i]'
     ];
 
     for (const sel of transcriptSelectors) {
@@ -534,9 +623,9 @@
       }
     }
 
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 25; i++) {
       await new Promise((r) => setTimeout(r, 150));
-      const domText = getDomSegments();
+      const domText = getYouTubeDomTranscript(options.ytTimestamps);
       if (domText) return domText;
     }
 
@@ -544,25 +633,24 @@
   }
 
   async function extractYouTube(options) {
-    const url = new URL(location.href);
-    const videoId = url.searchParams.get('v');
+    const includeMetadata = options.includeMetadata !== false;
+    const videoId = getYouTubeVideoId();
 
-    let playerResponse = null;
-    let initialData = null;
+    // 1. Prefer accurate MAIN-world playerResponse for current SPA videoId
+    const bridgeResp = await sendBridgeCommand('COPYALL_GET_YT_DATA', 'COPYALL_GET_YT_DATA_DONE', { videoId }, 1200);
+    let playerResponse = bridgeResp?.playerResponse || null;
 
-    if (window.ytInitialPlayerResponse) playerResponse = window.ytInitialPlayerResponse;
-    if (window.ytInitialData) initialData = window.ytInitialData;
-
+    // 2. Fallback to initial <script> only if its videoId matches current URL
     if (!playerResponse) {
       for (const script of document.scripts) {
         const text = script.textContent || '';
-        if (!playerResponse && text.includes('ytInitialPlayerResponse')) {
-          playerResponse = extractJsonFromScript(text, 'ytInitialPlayerResponse');
+        if (text.includes('ytInitialPlayerResponse')) {
+          const parsed = extractJsonFromScript(text, 'ytInitialPlayerResponse');
+          if (parsed && (!videoId || parsed.videoDetails?.videoId === videoId)) {
+            playerResponse = parsed;
+            break;
+          }
         }
-        if (!initialData && text.includes('ytInitialData')) {
-          initialData = extractJsonFromScript(text, 'ytInitialData');
-        }
-        if (playerResponse && initialData) break;
       }
     }
 
@@ -593,27 +681,37 @@
 
     let transcriptText = '';
     if (options.ytTranscript) {
-      transcriptText = await autoOpenAndExtractYouTubeTranscript(options);
+      // Try already-open DOM transcript first (instant)
+      transcriptText = getYouTubeDomTranscript(options.ytTimestamps) || '';
 
+      // Next try fast JSON3 captionTracks API (non-invasive, supports timestamps)
       if (!transcriptText) {
         const captionTracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
         if (captionTracks.length > 0) {
           try {
-            let selectedTrack =
+            const selectedTrack =
               captionTracks.find((t) => t.languageCode === 'ka') ||
               captionTracks.find((t) => t.languageCode === 'en') ||
               captionTracks[0];
 
             if (selectedTrack && selectedTrack.baseUrl) {
-              const tResp = await fetch(selectedTrack.baseUrl + '&fmt=json3');
+              const tResp = await fetch(`${selectedTrack.baseUrl}&fmt=json3`);
               const tData = await tResp.json();
-              if (tData && tData.events) {
+              if (tData && Array.isArray(tData.events)) {
                 const lines = [];
                 for (const event of tData.events) {
                   if (!event.segs) continue;
-                  const segText = event.segs.map((s) => s.utf8).join('').replace(/\n/g, ' ').trim();
+                  const segText = event.segs
+                    .map((s) => s.utf8)
+                    .join('')
+                    .replace(/\n/g, ' ')
+                    .trim();
                   if (!segText) continue;
-                  lines.push(segText);
+                  if (options.ytTimestamps && typeof event.tStartMs === 'number') {
+                    lines.push(`${formatTimestampMs(event.tStartMs)} ${segText}`);
+                  } else {
+                    lines.push(segText);
+                  }
                 }
                 transcriptText = lines.join(options.ytTimestamps ? '\n' : ' ');
               }
@@ -621,9 +719,14 @@
           } catch (err) {}
         }
       }
+
+      // Fallback to clicking YouTube UI transcript panel if API returned empty
+      if (!transcriptText) {
+        transcriptText = (await autoOpenAndExtractYouTubeTranscript(options)) || '';
+      }
     }
 
-    let comments = [];
+    const comments = [];
     if (options.ytComments) {
       let commentNodes = document.querySelectorAll('ytd-comment-thread-renderer');
       if (commentNodes.length === 0) {
@@ -650,10 +753,12 @@
 
     const sections = [];
     sections.push(`## 🎬 YouTube Video: ${title}`);
-    sections.push(`- **Channel:** ${channel}`);
-    sections.push(`- **URL:** ${location.href}`);
-    if (duration) sections.push(`- **Duration:** ${duration}`);
-    if (viewCount) sections.push(`- **Views:** ${viewCount}`);
+    if (includeMetadata) {
+      if (channel) sections.push(`- **Channel:** ${channel}`);
+      sections.push(`- **URL:** ${location.href}`);
+      if (duration) sections.push(`- **Duration:** ${duration}`);
+      if (viewCount) sections.push(`- **Views:** ${viewCount}`);
+    }
 
     if (options.ytDescription && description) {
       sections.push(`\n### 📝 Video Description\n${description}`);
@@ -680,14 +785,17 @@
   }
 
   // ==========================================
-  // 2. 𝕏 (Twitter) Extractor (Auto-Scroll Sweep + Full Media & Comments)
+  // 2. 𝕏 (Twitter) Extractor
   // ==========================================
   async function extractX(options) {
     const harvester = window.__COPYALL_X_HARVESTER__;
+    harvester.ensureCurrentRoute();
+
     const targetCount = options.xTargetCount || 50;
 
-    // 1. Trigger initial sync
-    harvester.harvestVisible();
+    // 1. Trigger & await initial MAIN-world inspection
+    await sendBridgeCommand('COPYALL_INSPECT_X_TWEETS', 'COPYALL_INSPECT_X_TWEETS_DONE', {}, 1500);
+    harvester.harvestVisible({ syncBridge: false });
 
     // 2. Smart Auto-Scroll Sweep if fewer posts than target
     if (options.xAutoScrollOnExtract !== false && harvester.collected.size < targetCount) {
@@ -698,7 +806,8 @@
       while (harvester.collected.size < targetCount && unchangedSteps < 3 && Date.now() - startTime < 16000) {
         window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });
         await new Promise((r) => setTimeout(r, 650));
-        harvester.harvestVisible();
+        await sendBridgeCommand('COPYALL_INSPECT_X_TWEETS', 'COPYALL_INSPECT_X_TWEETS_DONE', {}, 1000);
+        harvester.harvestVisible({ syncBridge: false });
 
         if (window.scrollY === lastScrollY) {
           unchangedSteps++;
@@ -709,294 +818,169 @@
       }
     }
 
-    // 3. Final synchronization pass
-    try {
-      window.postMessage({ action: 'COPYALL_SYNC_X_STORE' }, '*');
-      await new Promise((r) => setTimeout(r, 300));
-    } catch (e) {}
-    harvester.harvestVisible();
+    // 3. Synchronize store
+    await sendBridgeCommand('COPYALL_SYNC_X_STORE', 'COPYALL_SYNC_X_STORE_DONE', {}, 1500);
+    harvester.harvestVisible({ syncBridge: false });
 
     let tweets = Array.from(harvester.collected.values());
+    const focalMatch = location.pathname.match(/\/status\/(\d+)/);
+    const focalTweetId = focalMatch ? focalMatch[1] : null;
+    const isSinglePost = Boolean(focalTweetId);
 
-    // 4. Fetch Comments for Posts in List/Feed if requested
-    if (options.xFetchListComments !== false && tweets.length > 0) {
+    // 4. Fetch Video .vtt Subtitles if enabled
+    if (options.xVideoTranscripts !== false && tweets.length > 0) {
+      const tweetIdsForSubs = tweets
+        .filter(
+          (t) =>
+            !t.videoTranscript &&
+            Array.isArray(t.media) &&
+            t.media.some((m) => Array.isArray(m.vttUrls) && m.vttUrls.length > 0)
+        )
+        .map((t) => t.id)
+        .slice(0, 20);
+
+      if (tweetIdsForSubs.length > 0) {
+        await sendBridgeCommand(
+          'COPYALL_FETCH_SUBTITLES',
+          'COPYALL_FETCH_SUBTITLES_DONE',
+          { tweetIds: tweetIdsForSubs },
+          6000
+        );
+        harvester.harvestVisible({ syncBridge: false });
+        tweets = Array.from(harvester.collected.values());
+      }
+    }
+
+    // 5. Fetch Comments for Posts in List/Feed (skip on single post where replies are already on page)
+    if (!isSinglePost && options.xFetchListComments !== false && tweets.length > 0) {
       const tweetsNeedingComments = tweets
-        .filter((t) => t.metrics && (t.metrics.replies > 0 || parseInt(t.metrics.replies, 10) > 0))
+        .filter(
+          (t) =>
+            (!t.replies || t.replies.length === 0) &&
+            t.metrics &&
+            (Number(t.metrics.replies) > 0 || parseInt(t.metrics.replies, 10) > 0)
+        )
         .map((t) => t.id)
         .slice(0, 15);
 
       if (tweetsNeedingComments.length > 0) {
-        try {
-          window.postMessage({ action: 'COPYALL_FETCH_COMMENTS', tweetIds: tweetsNeedingComments }, '*');
-          await new Promise((r) => setTimeout(r, 3000));
-          harvester.harvestVisible();
-          tweets = Array.from(harvester.collected.values());
-        } catch (e) {}
+        await sendBridgeCommand(
+          'COPYALL_FETCH_COMMENTS',
+          'COPYALL_FETCH_COMMENTS_DONE',
+          { tweetIds: tweetsNeedingComments },
+          12000
+        );
+        harvester.harvestVisible({ syncBridge: false });
+        tweets = Array.from(harvester.collected.values());
       }
     }
 
     const title = document.title || '𝕏 Feed / List';
     const isList = location.href.includes('/i/lists/');
-    const focalMatch = location.pathname.match(/\/status\/(\d+)/);
-    const focalTweetId = focalMatch ? focalMatch[1] : null;
-    const isSinglePost = Boolean(focalTweetId);
 
-    // Reusable formatter for individual tweet body (metrics, text, media, cards, polls, quote)
-    function formatTweetBody(t, { isReply = false } = {}) {
-      const bLines = [];
-
-      // Metrics
-      if (t.metrics) {
-        const m = t.metrics;
-        const metaParts = [];
-        if (m.replies) metaParts.push(`💬 ${m.replies} Replies`);
-        if (m.retweets) metaParts.push(`🔁 ${m.retweets} Retweets`);
-        if (m.likes) metaParts.push(`❤️ ${m.likes} Likes`);
-        if (m.bookmarks) metaParts.push(`🔖 ${m.bookmarks} Bookmarks`);
-        if (m.views) metaParts.push(`👁️ ${m.views} Views`);
-        if (metaParts.length > 0) {
-          bLines.push(`*Metrics: ${metaParts.join(' | ')}*`);
-        }
-      }
-
-      // Main Text
-      if (t.text) {
-        bLines.push(`\n${t.text}`);
-      }
-
-      // 🖼️ Multimedia & Attachments
-      const media = t.media || [];
-      if (media.length > 0) {
-        bLines.push(`\n#### 🖼️ Multimedia & Attachments (${media.length}):`);
-        media.forEach((m, mIdx) => {
-          if (m.type === 'photo') {
-            bLines.push(`- **Photo ${mIdx + 1}:** ${m.url} ${m.altText ? `*(Alt: ${m.altText})*` : ''}`);
-          } else if (m.type === 'video' || m.type === 'gif') {
-            bLines.push(`- **${m.type === 'gif' ? 'GIF' : 'Video'}:** ${m.mp4Url ? `[Direct Stream](${m.mp4Url})` : 'Video included'}`);
-            if (m.durationSec) bLines.push(`  - *Duration:* ${m.durationSec}s`);
-            if (m.posterUrl) bLines.push(`  - *Poster:* ${m.posterUrl}`);
-          }
-        });
-      }
-
-      // 🎬 Video Spoken Transcript
-      if (t.videoTranscript) {
-        bLines.push(`\n🎬 **Video Transcript / Subtitles:**\n${t.videoTranscript}`);
-      }
-
-      // 🔗 Link Preview Card
-      if (t.card) {
-        bLines.push(`\n🔗 **Link Preview Card:** [${t.card.title || 'Link'}](${t.card.url || '#'}) ${t.card.domain ? `— *${t.card.domain}*` : ''}`);
-        if (t.card.description) bLines.push(`> ${t.card.description}`);
-      }
-
-      // 📊 Poll
-      if (t.poll && t.poll.choices) {
-        bLines.push(`\n📊 **Poll Options:**`);
-        t.poll.choices.forEach((c) => {
-          bLines.push(`- ${c.label} ${c.count ? `(${c.count} votes)` : ''}`);
-        });
-      }
-
-      // 💬 Quoted Tweet
-      if (t.quotedTweet) {
-        const q = t.quotedTweet;
-        bLines.push(`\n> **💬 Quoted Post by ${q.authorName} (${q.handle}):**`);
-        bLines.push(`> ${q.text.replace(/\n/g, '\n> ')}`);
-        if (q.media && q.media.length > 0) {
-          q.media.forEach((qm) => {
-            bLines.push(`> - *Quoted Media:* ${qm.url || qm.mp4Url}`);
-          });
-        }
-      } else if (t.quotedText) {
-        bLines.push(`\n> **💬 Quoted Post ${t.quotedAuthor ? `by ${t.quotedAuthor}` : ''}:**\n> ${t.quotedText.replace(/\n/g, '\n> ')}`);
-      }
-
-      return bLines.join('\n');
-    }
-
-    const lines = [];
-
-    // Empty fallback
-    if (tweets.length === 0) {
-      lines.push(`## 𝕏: ${title}`);
-      lines.push(`- **URL:** ${location.href}`);
-      lines.push(`\n*(No posts could be extracted from this page. If the page is still loading, please wait and try again.)*`);
-      return {
-        type: 'x',
-        title,
-        url: location.href,
-        metadata: { tweetCount: 0, isList, isThread: isSinglePost },
-        content: lines.join('\n')
-      };
-    }
-
-    // ==========================================================
-    // Mode A: Single Post & Discussion Thread (/status/<id>)
-    // ==========================================================
-    if (isSinglePost) {
-      const mainTweet = tweets.find(
-        (t) => t.id === focalTweetId || (t.permalink && t.permalink.includes(`/status/${focalTweetId}`))
-      ) || tweets[0];
-
-      // Deduplicate replies from GraphQL and visible DOM
-      const repliesMap = new Map();
-      if (mainTweet && Array.isArray(mainTweet.replies)) {
-        mainTweet.replies.forEach((rep) => {
-          const key = rep.id || `${rep.handle || ''}_${(rep.text || '').slice(0, 40)}`;
-          repliesMap.set(key, rep);
-        });
-      }
-
-      tweets.forEach((t) => {
-        if (t.id === mainTweet.id || (t.permalink && mainTweet.permalink && t.permalink === mainTweet.permalink)) {
-          return;
-        }
-        const key = t.id || `${t.handle || ''}_${(t.text || '').slice(0, 40)}`;
-        if (repliesMap.has(key)) {
-          const existing = repliesMap.get(key);
-          repliesMap.set(key, { ...existing, ...t });
-        } else {
-          repliesMap.set(key, t);
-        }
-      });
-
-      const discussionReplies = Array.from(repliesMap.values());
-
-      lines.push(`## 𝕏 Post & Discussion Thread: ${title}`);
-      lines.push(`- **URL:** ${location.href}`);
-      lines.push(`- **Mode:** Single Post & Discussion View`);
-      lines.push(`- **Author:** ${mainTweet.authorName || 'Author'} (${mainTweet.handle || ''})`);
-      lines.push(`- **Total Discussion Comments Extracted:** ${discussionReplies.length}`);
-      lines.push('---');
-
-      // 🎯 MAIN POST Section
-      lines.push(`\n### 🎯 MAIN POST by ${mainTweet.authorName || 'Author'} (${mainTweet.handle || ''})`);
-      if (mainTweet.displayTime || mainTweet.timestamp) {
-        lines.push(`*Time: ${mainTweet.displayTime || mainTweet.timestamp}* | [Link](${mainTweet.permalink || location.href})`);
-      }
-      const mainContent = formatTweetBody(mainTweet, { isReply: false });
-      if (mainContent) lines.push(mainContent);
-
-      lines.push('\n---');
-
-      // 💬 DISCUSSION & REPLIES Section
-      if (discussionReplies.length > 0) {
-        lines.push(`\n### 💬 DISCUSSION & REPLIES (${discussionReplies.length} comments extracted)\n`);
-        discussionReplies.forEach((rep, rIdx) => {
-          lines.push(`#### 💬 Reply #${rIdx + 1} by ${rep.authorName || 'User'} (${rep.handle || ''})`);
-          if (rep.displayTime || rep.timestamp) {
-            lines.push(`*Time: ${rep.displayTime || rep.timestamp}* ${rep.permalink ? `| [Link](${rep.permalink})` : ''}`);
-          }
-          const repContent = formatTweetBody(rep, { isReply: true });
-          if (repContent) lines.push(repContent);
-          lines.push('\n---');
-        });
-      } else {
-        lines.push(`\n### 💬 DISCUSSION & REPLIES: No comments or replies found.`);
-      }
-
-      return {
-        type: 'x',
-        title,
-        url: location.href,
-        metadata: {
-          tweetCount: 1,
-          replyCount: discussionReplies.length,
-          isList: false,
-          isThread: true,
-          focalTweetId
-        },
-        content: lines.join('\n')
-      };
-    }
-
-    // ==========================================================
-    // Mode B: Timeline / List Feed / Search Results
-    // ==========================================================
-    lines.push(`## 𝕏 ${isList ? 'List Feed' : 'Timeline'}: ${title}`);
-    lines.push(`- **URL:** ${location.href}`);
-    lines.push(`- **Total Posts Extracted:** ${tweets.length}`);
-    lines.push('---');
-
-    tweets.forEach((t, i) => {
-      lines.push(`\n### 📌 Post #${i + 1} by ${t.authorName || 'Author'} (${t.handle || ''})`);
-      if (t.displayTime || t.timestamp) {
-        lines.push(`*Time: ${t.displayTime || t.timestamp}* | [Link](${t.permalink || location.href})`);
-      }
-
-      const bodyContent = formatTweetBody(t, { isReply: false });
-      if (bodyContent) lines.push(bodyContent);
-
-      // Attached comments from xFetchListComments
-      const replies = t.replies || [];
-      if (replies.length > 0) {
-        lines.push(`\n#### 💬 Comments & Replies (${replies.length}):`);
-        replies.forEach((rep, rIdx) => {
-          lines.push(`${rIdx + 1}. **${rep.authorName || 'User'}** (${rep.handle || ''}) ${rep.timestamp ? `*${rep.timestamp}*` : ''}:`);
-          lines.push(`   ${(rep.text || '').replace(/\n/g, '\n   ')}`);
-          if (rep.media && rep.media.length > 0) {
-            rep.media.forEach((rm) => {
-              lines.push(`   - *Attachment:* ${rm.url || rm.mp4Url}`);
-            });
-          }
-        });
-      }
-
-      lines.push('\n---');
-    });
-
-    return {
-      type: 'x',
+    return buildXExtractionResult({
+      tweets,
+      focalTweetId,
       title,
       url: location.href,
-      metadata: { tweetCount: tweets.length, isList, isThread: false },
-      content: lines.join('\n')
-    };
+      isList,
+      options
+    });
   }
 
   // ==========================================
-  // 3. AI Chat Session Migrator
+  // 3. AI Chat Session Migrator (Markdown Preserved)
   // ==========================================
+  function extractCleanTurnMarkdown(el, options) {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    // Strip interactive UI controls like "Copy code", "Regenerate", thumbs up/down, avatars
+    clone
+      .querySelectorAll(
+        'button, [role="button"], svg, [data-testid*="copy"], [data-testid*="action"], .sr-only'
+      )
+      .forEach((n) => n.remove());
+    const md = domToMarkdown(clone, options, location.href);
+    return md || el.innerText?.trim() || '';
+  }
+
   function extractAIChat(options) {
     const host = location.hostname.toLowerCase();
+    const includeMetadata = options.includeMetadata !== false;
     const turns = [];
 
     if (host.includes('venice.ai')) {
       const messages = document.querySelectorAll('[data-testid="message"], .chat-message, div[class*="message_"]');
       messages.forEach((msg) => {
-        const isUser = msg.querySelector('[data-testid="user-avatar"]') || msg.className.includes('user');
+        const isUser =
+          msg.querySelector('[data-testid="user-avatar"]') ||
+          String(msg.className || '').toLowerCase().includes('user');
         const role = isUser ? 'USER' : 'ASSISTANT';
-        const text = msg.innerText.trim();
+        const text = extractCleanTurnMarkdown(msg, options);
         if (text) turns.push({ role, text });
       });
-    }
-
-    if (host.includes('chatgpt.com') || host.includes('openai.com')) {
+    } else if (host.includes('chatgpt.com') || host.includes('openai.com')) {
       const articles = document.querySelectorAll('article');
       articles.forEach((art) => {
-        const role = art.querySelector('[data-message-author-role="user"]') ? 'USER' : 'ASSISTANT';
-        const text = art.innerText.trim();
+        const isUser = !!art.querySelector('[data-message-author-role="user"]');
+        const role = isUser ? 'USER' : 'ASSISTANT';
+        const msgRoot = art.querySelector('[data-message-author-role]') || art;
+        const text = extractCleanTurnMarkdown(msgRoot, options);
         if (text) turns.push({ role, text });
       });
-    }
-
-    if (host.includes('claude.ai')) {
-      const msgs = document.querySelectorAll('.font-user-message, .font-claude-message, [data-testid="user-message"]');
+    } else if (host.includes('claude.ai')) {
+      const msgs = document.querySelectorAll(
+        '[data-testid="user-message"], .font-user-message, .font-claude-message, .font-claude-response'
+      );
       msgs.forEach((m) => {
-        const role = m.classList.contains('font-user-message') || m.getAttribute('data-testid') === 'user-message' ? 'USER' : 'ASSISTANT';
-        const text = m.innerText.trim();
+        const role =
+          m.getAttribute('data-testid') === 'user-message' || m.classList.contains('font-user-message')
+            ? 'USER'
+            : 'ASSISTANT';
+        const text = extractCleanTurnMarkdown(m, options);
         if (text) turns.push({ role, text });
       });
-    }
-
-    if (host.includes('gemini.google.com')) {
+    } else if (host.includes('gemini.google.com')) {
       const userQueries = document.querySelectorAll('user-query');
       const modelResponses = document.querySelectorAll('model-response');
       const maxLen = Math.max(userQueries.length, modelResponses.length);
       for (let i = 0; i < maxLen; i++) {
-        if (userQueries[i]) turns.push({ role: 'USER', text: userQueries[i].innerText.trim() });
-        if (modelResponses[i]) turns.push({ role: 'ASSISTANT', text: modelResponses[i].innerText.trim() });
+        if (userQueries[i]) {
+          const text = extractCleanTurnMarkdown(userQueries[i], options);
+          if (text) turns.push({ role: 'USER', text });
+        }
+        if (modelResponses[i]) {
+          const text = extractCleanTurnMarkdown(modelResponses[i], options);
+          if (text) turns.push({ role: 'ASSISTANT', text });
+        }
+      }
+    } else if (host.includes('deepseek.com')) {
+      const msgs = document.querySelectorAll('.ds-message, [class*="ds-markdown"], [data-role]');
+      msgs.forEach((m) => {
+        const dataRole = (m.getAttribute('data-role') || '').toLowerCase();
+        const isAssistant =
+          dataRole === 'assistant' ||
+          m.classList.contains('ds-markdown') ||
+          !!m.querySelector('.ds-markdown');
+        const role = isAssistant ? 'ASSISTANT' : 'USER';
+        const text = extractCleanTurnMarkdown(m, options);
+        if (text) turns.push({ role, text });
+      });
+    } else if (host.includes('perplexity.ai')) {
+      const queries = document.querySelectorAll('h1, [data-testid="user-query"], .break-words');
+      const answers = document.querySelectorAll('.prose, [data-testid="answer"]');
+      if (answers.length > 0) {
+        const maxLen = Math.max(queries.length, answers.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (queries[i]) {
+            const qText = extractCleanTurnMarkdown(queries[i], options);
+            if (qText) turns.push({ role: 'USER', text: qText });
+          }
+          if (answers[i]) {
+            const aText = extractCleanTurnMarkdown(answers[i], options);
+            if (aText) turns.push({ role: 'ASSISTANT', text: aText });
+          }
+        }
       }
     }
 
@@ -1007,9 +991,11 @@
     const title = document.title || 'AI Chat Session';
     const lines = [];
     lines.push(`## 🤖 AI Conversation Session: ${title}`);
-    lines.push(`- **Platform:** ${host}`);
-    lines.push(`- **URL:** ${location.href}`);
-    lines.push(`- **Total Turns:** ${turns.length}`);
+    if (includeMetadata) {
+      lines.push(`- **Platform:** ${host}`);
+      lines.push(`- **URL:** ${location.href}`);
+      lines.push(`- **Total Turns:** ${turns.length}`);
+    }
     lines.push('\n---\n');
 
     turns.forEach((turn, idx) => {
@@ -1031,91 +1017,65 @@
   // ==========================================
   // 4. Smart Web & Article Extractor (HTML -> Markdown)
   // ==========================================
+  function pickArticleRoot() {
+    const mainEl = document.querySelector('main, [role="main"]');
+    const articles = document.querySelectorAll('article');
+    if (articles.length === 1) {
+      return articles[0];
+    }
+    if (mainEl) return mainEl;
+    if (articles.length > 1) {
+      // On feeds/blogs with multiple <article> elements, prefer body so nothing is dropped
+      return document.body;
+    }
+    return document.body;
+  }
+
   function extractArticle(options) {
+    const includeMetadata = options.includeMetadata !== false;
     const title = document.title || '';
     const selectedText = window.getSelection() ? window.getSelection().toString().trim() : '';
 
-    let root = document.querySelector('main, article, [role="main"]') || document.body;
+    const root = pickArticleRoot();
     const clone = root.cloneNode(true);
 
     if (options.cleanNoise) {
       const noiseSelectors = [
-        'script', 'style', 'noscript', 'iframe', 'svg', 'canvas',
-        'nav', 'footer', 'header', 'aside',
-        '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
-        '.cookie-banner', '.ads', '.advertisement', '[aria-hidden="true"]',
-        '#cookie-notice', '.popup', '.modal'
+        'script',
+        'style',
+        'noscript',
+        'iframe',
+        'svg',
+        'canvas',
+        'nav',
+        'footer',
+        'aside',
+        'header:not(article header)',
+        '[role="navigation"]',
+        '[role="banner"]',
+        '[role="contentinfo"]',
+        '.cookie-banner',
+        '.ads',
+        '.advertisement',
+        '[aria-hidden="true"]',
+        '#cookie-notice',
+        '.popup',
+        '.modal'
       ];
       noiseSelectors.forEach((sel) => {
         clone.querySelectorAll(sel).forEach((el) => el.remove());
       });
     }
 
-    function nodeToMarkdown(node) {
-      if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/\s+/g, ' ');
-      if (node.nodeType !== Node.ELEMENT_NODE) return '';
-
-      const tag = node.tagName.toLowerCase();
-      if (/^h[1-6]$/.test(tag)) {
-        return `\n\n${'#'.repeat(parseInt(tag[1], 10))} ${node.textContent.trim()}\n\n`;
-      }
-      if (tag === 'p') return `\n\n${Array.from(node.childNodes).map(nodeToMarkdown).join('').trim()}\n\n`;
-      if (tag === 'br') return '\n';
-      if (tag === 'hr') return '\n\n---\n\n';
-
-      if (tag === 'pre') {
-        const codeEl = node.querySelector('code');
-        const lang = codeEl ? codeEl.className.match(/language-(\w+)/)?.[1] || '' : '';
-        return `\n\n\`\`\`${lang}\n${(codeEl || node).textContent.trim()}\n\`\`\`\n\n`;
-      }
-      if (tag === 'code') return `\`${node.textContent}\``;
-      if (tag === 'blockquote') return `\n\n> ${Array.from(node.childNodes).map(nodeToMarkdown).join('').trim().replace(/\n/g, '\n> ')}\n\n`;
-
-      if (tag === 'ul') {
-        return `\n\n${Array.from(node.children).filter(c => c.tagName.toLowerCase() === 'li').map(li => `- ${Array.from(li.childNodes).map(nodeToMarkdown).join('').trim()}`).join('\n')}\n\n`;
-      }
-      if (tag === 'ol') {
-        return `\n\n${Array.from(node.children).filter(c => c.tagName.toLowerCase() === 'li').map((li, idx) => `${idx + 1}. ${Array.from(li.childNodes).map(nodeToMarkdown).join('').trim()}`).join('\n')}\n\n`;
-      }
-      if (tag === 'table' && options.includeTables) {
-        try {
-          const rows = Array.from(node.querySelectorAll('tr'));
-          if (rows.length === 0) return '';
-          const mdRows = [];
-          rows.forEach((tr, rIdx) => {
-            const cells = Array.from(tr.querySelectorAll('th, td')).map(c => c.textContent.trim().replace(/\|/g, '\\|'));
-            if (cells.length > 0) {
-              mdRows.push(`| ${cells.join(' | ')} |`);
-              if (rIdx === 0) mdRows.push(`| ${cells.map(() => '---').join(' | ')} |`);
-            }
-          });
-          return `\n\n${mdRows.join('\n')}\n\n`;
-        } catch (e) {
-          return '';
-        }
-      }
-      if (tag === 'a' && options.includeLinks) {
-        const href = node.getAttribute('href');
-        const text = node.textContent.trim();
-        if (href && text && !href.startsWith('javascript:')) {
-          try {
-            return ` [${text}](${new URL(href, location.href).href}) `;
-          } catch (e) {
-            return ` [${text}](${href}) `;
-          }
-        }
-        return text;
-      }
-      if (tag === 'strong' || tag === 'b') return `**${node.textContent.trim()}**`;
-      if (tag === 'em' || tag === 'i') return `*${node.textContent.trim()}*`;
-      return Array.from(node.childNodes).map(nodeToMarkdown).join('');
-    }
-
-    let markdown = nodeToMarkdown(clone).replace(/\n{3,}/g, '\n\n').trim();
+    const markdown = domToMarkdown(clone, options, location.href);
     const sections = [];
     sections.push(`## 📄 ${title}`);
-    sections.push(`- **URL:** ${location.href}`);
-    if (selectedText) sections.push(`\n### 📌 Highlighted / Selected Text on Page\n> ${selectedText.replace(/\n/g, '\n> ')}`);
+    if (includeMetadata) {
+      sections.push(`- **URL:** ${location.href}`);
+    }
+    if (selectedText) {
+      sections.push(`\n### 📌 Highlighted / Selected Text on Page\n> ${selectedText.replace(/\n/g, '\n> ')}`);
+    }
     sections.push(`\n### 📖 Page Content\n${markdown}`);
 
     return {
@@ -1128,9 +1088,9 @@
   }
 
   // ==========================================
-  // Chrome Runtime Message Listener
+  // Runtime Message Listener
   // ==========================================
-  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  api.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const { action, options } = request || {};
 
     if (action === 'PING_STATUS') {
@@ -1149,9 +1109,9 @@
       (async () => {
         try {
           const transcript = await autoOpenAndExtractYouTubeTranscript({ ytTimestamps: false });
-          sendResponse({ success: true, hasTranscript: !!transcript });
+          sendResponse({ success: Boolean(transcript), hasTranscript: Boolean(transcript) });
         } catch (err) {
-          sendResponse({ success: false, error: err.message });
+          sendResponse({ success: false, hasTranscript: false, error: err.message });
         }
       })();
       return true;
@@ -1190,16 +1150,17 @@
               cleanNoise: true,
               includeLinks: true,
               includeTables: true,
+              includeMetadata: true,
               ytTranscript: true,
               ytTimestamps: false,
               ytDescription: true,
               ytComments: true,
               ytMaxComments: 50,
-              xIncludeMetrics: true,
-              xIncludeReplies: true,
               xAutoScrollOnExtract: true,
-              xTargetCount: 50,
-              xFetchListComments: true
+              xTargetCount: 100,
+              xFetchListComments: true,
+              xIncludeMultimedia: true,
+              xVideoTranscripts: true
             },
             options
           );

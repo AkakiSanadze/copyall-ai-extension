@@ -3,14 +3,16 @@
  * Orchestrates i18n, tab management, extraction, formatting, chunking, and export.
  */
 
-import { translations, getTranslation } from './i18n.js';
+import { getTranslation } from './i18n.js';
 import { formatBundle, getPromptInstruction } from './formatters.js';
 import { estimateMetrics, splitIntoChunks } from './chunker.js';
+import { buildExtractionOptions, loadSettings, saveSettings } from './settings.js';
 
 const api = typeof browser !== 'undefined' ? browser : chrome;
 
 // State
 let currentLang = 'ka';
+let currentWindowId = null;
 let allTabs = [];
 let selectedTabIds = new Set();
 let activeFilter = 'all';
@@ -18,12 +20,15 @@ let searchQuery = '';
 let lastExtractedSources = [];
 let lastCompiledText = '';
 let lastChunks = [];
+let xPollInterval = null;
+let tabSyncTimer = null;
 
 // DOM Elements
 const el = {
   langKa: document.getElementById('lang-ka'),
   langEn: document.getElementById('lang-en'),
   btnOpenSidebar: document.getElementById('btn-open-sidebar'),
+  sidebarPrefBar: document.getElementById('sidebar-pref-bar'),
   chkAlwaysSidebar: document.getElementById('chk-always-sidebar'),
   filterPills: document.querySelectorAll('.filter-pill'),
   tabSearch: document.getElementById('tab-search'),
@@ -71,6 +76,7 @@ const el = {
   metricChars: document.getElementById('metric-chars'),
   metricWords: document.getElementById('metric-words'),
   metricTokens: document.getElementById('metric-tokens'),
+  metricParts: document.getElementById('metric-parts'),
   chunksPillContainer: document.getElementById('chunks-pill-container'),
 
   // Preview & Actions
@@ -84,30 +90,98 @@ const el = {
 };
 
 // ==========================================
-// Initialization
+// Initialization & Settings Hydration
 // ==========================================
+function applySavedSettingsToUI(settings) {
+  currentLang = settings.lang || 'ka';
+  document.documentElement.lang = currentLang;
+
+  el.chkAlwaysSidebar.checked = Boolean(settings.alwaysOpenSidebar);
+  el.selOutputFormat.value = settings.outputFormat || 'xml';
+  el.selPromptPreset.value = settings.promptPreset || 'venice_continue';
+  el.txtCustomPrompt.value = settings.customPrompt || '';
+  el.selChunkLimit.value = settings.chunkLimit || '32000';
+
+  if (el.selPromptPreset.value === 'custom') {
+    el.customPromptContainer.classList.remove('hidden');
+  } else {
+    el.customPromptContainer.classList.add('hidden');
+  }
+
+  el.optCleanNoise.checked = settings.cleanNoise !== false;
+  el.optIncludeLinks.checked = settings.includeLinks !== false;
+  el.optIncludeTables.checked = settings.includeTables !== false;
+  el.optMetadataHeader.checked = settings.includeMetadata !== false;
+
+  el.optYtTranscript.checked = settings.ytTranscript !== false;
+  el.optYtTimestamps.checked = Boolean(settings.ytTimestamps);
+  el.optYtDesc.checked = settings.ytDescription !== false;
+  el.optYtComments.checked = settings.ytComments !== false;
+  el.selYtMaxComments.value = String(settings.ytMaxComments || 50);
+
+  el.selXLimit.value = settings.xTargetLimit || 'Infinity';
+  el.optXAutoScroll.checked = settings.xAutoScrollOnExtract !== false;
+  el.optXComments.checked = settings.xFetchListComments !== false;
+  el.optXMultimedia.checked = settings.xIncludeMultimedia !== false;
+  el.optXVideoTranscript.checked = settings.xVideoTranscripts !== false;
+}
+
+function collectSettingsFromUI() {
+  return {
+    lang: currentLang,
+    alwaysOpenSidebar: el.chkAlwaysSidebar.checked,
+    outputFormat: el.selOutputFormat.value,
+    promptPreset: el.selPromptPreset.value,
+    customPrompt: el.txtCustomPrompt.value,
+    chunkLimit: el.selChunkLimit.value,
+    cleanNoise: el.optCleanNoise.checked,
+    includeLinks: el.optIncludeLinks.checked,
+    includeTables: el.optIncludeTables.checked,
+    includeMetadata: el.optMetadataHeader.checked,
+    ytTranscript: el.optYtTranscript.checked,
+    ytTimestamps: el.optYtTimestamps.checked,
+    ytDescription: el.optYtDesc.checked,
+    ytComments: el.optYtComments.checked,
+    ytMaxComments: parseInt(el.selYtMaxComments.value, 10) || 50,
+    xTargetLimit: el.selXLimit.value,
+    xAutoScrollOnExtract: el.optXAutoScroll.checked,
+    xFetchListComments: el.optXComments.checked,
+    xIncludeMultimedia: el.optXMultimedia.checked,
+    xVideoTranscripts: el.optXVideoTranscript.checked
+  };
+}
+
+async function persistCurrentSettings() {
+  await saveSettings(api, collectSettingsFromUI());
+}
+
 async function init() {
-  // Load saved language and sidebar preferences
-  const stored = await api.storage.local.get(['copyall_lang', 'alwaysOpenSidebar', 'customPrompt']);
-  if (stored.copyall_lang) {
-    currentLang = stored.copyall_lang;
-  }
-  if (stored.alwaysOpenSidebar) {
-    el.chkAlwaysSidebar.checked = true;
-  }
-  if (stored.customPrompt) {
-    el.txtCustomPrompt.value = stored.customPrompt;
+  const settings = await loadSettings(api);
+  applySavedSettingsToUI(settings);
+
+  try {
+    const win = await api.windows.getCurrent();
+    currentWindowId = win?.id ?? null;
+  } catch {
+    currentWindowId = null;
   }
 
   // Detect mode (popup or sidebar)
   const urlParams = new URLSearchParams(window.location.search);
   const isSidebar = urlParams.get('mode') === 'sidebar' || window.innerWidth > 500;
   if (isSidebar) {
-    el.btnOpenSidebar.style.display = 'none';
+    el.btnOpenSidebar.classList.add('hidden');
+  }
+
+  // Hide Chrome-only "always open side panel on icon click" bar in Firefox
+  const supportsSidePanel = Boolean(api.sidePanel && api.sidePanel.open);
+  if (!supportsSidePanel && el.sidebarPrefBar) {
+    el.sidebarPrefBar.classList.add('hidden');
   }
 
   applyTranslations();
   setupEventListeners();
+  setupTabSyncListeners();
   await refreshTabs();
   checkActiveTabPlatform();
 }
@@ -116,31 +190,39 @@ async function init() {
 // i18n & Translations
 // ==========================================
 function applyTranslations() {
+  document.documentElement.lang = currentLang;
   el.langKa.classList.toggle('active', currentLang === 'ka');
   el.langEn.classList.toggle('active', currentLang === 'en');
 
-  // Text contents
   document.querySelectorAll('[data-i18n]').forEach((node) => {
     const key = node.getAttribute('data-i18n');
     node.textContent = getTranslation(currentLang, key);
   });
 
-  // Placeholders
   document.querySelectorAll('[data-i18n-placeholder]').forEach((node) => {
     const key = node.getAttribute('data-i18n-placeholder');
     node.placeholder = getTranslation(currentLang, key);
   });
+
+  document.querySelectorAll('[data-i18n-title]').forEach((node) => {
+    const key = node.getAttribute('data-i18n-title');
+    node.title = getTranslation(currentLang, key);
+  });
 }
 
-function setLanguage(lang) {
+async function setLanguage(lang) {
   currentLang = lang;
-  api.storage.local.set({ copyall_lang: lang });
+  await saveSettings(api, { lang });
   applyTranslations();
   recompileBundlePreview();
+  const activeTab = allTabs.find((t) => t.active);
+  if (activeTab && getTabCategory(activeTab.url) === 'x') {
+    queryXStatus(activeTab.id);
+  }
 }
 
 // ==========================================
-// Toast Notification
+// Clipboard & Toast Helpers
 // ==========================================
 let toastTimer = null;
 function showToast(message) {
@@ -153,26 +235,100 @@ function showToast(message) {
   }, 3000);
 }
 
-// ==========================================
-// Tabs Management
-// ==========================================
-async function refreshTabs() {
-  const response = await api.runtime.sendMessage({ action: 'GET_ALL_TABS' });
-  if (response && response.success) {
-    allTabs = response.tabs;
-
-    // By default, select the currently active tab if none selected yet
-    if (selectedTabIds.size === 0) {
-      const activeTab = allTabs.find((t) => t.active);
-      if (activeTab && activeTab.scriptable) {
-        selectedTabIds.add(activeTab.id);
-      } else if (allTabs.length > 0 && allTabs[0].scriptable) {
-        selectedTabIds.add(allTabs[0].id);
-      }
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      textarea.remove();
+      return ok;
+    } catch {
+      return false;
     }
+  }
+}
 
-    renderTabsList();
-    updateMetricsDisplay();
+// ==========================================
+// Tabs Management & Live Sidebar Sync
+// ==========================================
+function scheduleTabSync() {
+  if (tabSyncTimer) clearTimeout(tabSyncTimer);
+  tabSyncTimer = setTimeout(async () => {
+    await refreshTabs();
+    checkActiveTabPlatform();
+  }, 180);
+}
+
+function setupTabSyncListeners() {
+  if (!api.tabs) return;
+  const onTabChanged = () => scheduleTabSync();
+  const onTabUpdated = (_tabId, changeInfo) => {
+    if (changeInfo.status === 'complete' || changeInfo.title || changeInfo.url) {
+      scheduleTabSync();
+    }
+  };
+
+  api.tabs.onActivated?.addListener(onTabChanged);
+  api.tabs.onCreated?.addListener(onTabChanged);
+  api.tabs.onRemoved?.addListener(onTabChanged);
+  api.tabs.onUpdated?.addListener(onTabUpdated);
+
+  window.addEventListener('beforeunload', () => {
+    if (xPollInterval) {
+      clearInterval(xPollInterval);
+      xPollInterval = null;
+    }
+    if (tabSyncTimer) {
+      clearTimeout(tabSyncTimer);
+      tabSyncTimer = null;
+    }
+    api.tabs.onActivated?.removeListener(onTabChanged);
+    api.tabs.onCreated?.removeListener(onTabChanged);
+    api.tabs.onRemoved?.removeListener(onTabChanged);
+    api.tabs.onUpdated?.removeListener(onTabUpdated);
+  });
+}
+
+async function refreshTabs() {
+  try {
+    const response = await api.runtime.sendMessage({ action: 'GET_ALL_TABS' });
+    if (response && response.success) {
+      allTabs = response.tabs;
+
+      // Prune closed or now-unscriptable tabs from selection
+      const validIds = new Set(allTabs.filter((t) => t.scriptable).map((t) => t.id));
+      for (const id of selectedTabIds) {
+        if (!validIds.has(id)) {
+          selectedTabIds.delete(id);
+        }
+      }
+
+      // By default, select the currently active tab if none selected yet
+      if (selectedTabIds.size === 0) {
+        const activeTab = allTabs.find((t) => t.active && t.scriptable);
+        if (activeTab) {
+          selectedTabIds.add(activeTab.id);
+        } else {
+          const firstScriptable = allTabs.find((t) => t.scriptable);
+          if (firstScriptable) {
+            selectedTabIds.add(firstScriptable.id);
+          }
+        }
+      }
+
+      renderTabsList();
+      updateMetricsDisplay();
+    }
+  } catch (err) {
+    console.warn('refreshTabs error:', err);
   }
 }
 
@@ -194,8 +350,22 @@ function getTabCategory(url) {
   return 'web';
 }
 
+function getBadgeInfo(cat) {
+  if (cat === 'youtube') {
+    return { badgeClass: 'badge-youtube', badgeText: getTranslation(currentLang, 'tab_badge_yt') };
+  }
+  if (cat === 'x') {
+    return { badgeClass: 'badge-x', badgeText: getTranslation(currentLang, 'tab_badge_x') };
+  }
+  if (cat === 'ai') {
+    return { badgeClass: 'badge-ai', badgeText: getTranslation(currentLang, 'tab_badge_ai') };
+  }
+  return { badgeClass: 'badge-web', badgeText: getTranslation(currentLang, 'tab_badge_web') };
+}
+
 function renderTabsList() {
-  el.tabsList.innerHTML = '';
+  const defaultFavicon =
+    'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌐</text></svg>';
 
   const filtered = allTabs.filter((tab) => {
     const cat = getTabCategory(tab.url);
@@ -216,78 +386,94 @@ function renderTabsList() {
   if (filtered.length === 0) {
     const emptyNotice = document.createElement('div');
     emptyNotice.style.cssText = 'padding: 12px; text-align: center; color: var(--text-dim); font-size: 11px;';
-    emptyNotice.textContent = currentLang === 'ka' ? 'ტაბები არ მოიძებნა' : 'No tabs found';
-    el.tabsList.appendChild(emptyNotice);
+    emptyNotice.textContent = getTranslation(currentLang, 'no_tabs_found');
+    el.tabsList.replaceChildren(emptyNotice);
     return;
   }
 
+  const fragment = document.createDocumentFragment();
+
   filtered.forEach((tab) => {
-    const card = document.createElement('div');
     const isSelected = selectedTabIds.has(tab.id);
     const cat = getTabCategory(tab.url);
-
-    card.className = `tab-card ${isSelected ? 'selected' : ''} ${tab.active ? 'active-tab' : ''}`;
-
-    let badgeClass = 'badge-web';
-    let badgeText = getTranslation(currentLang, 'tab_badge_web');
-    if (cat === 'youtube') {
-      badgeClass = 'badge-youtube';
-      badgeText = getTranslation(currentLang, 'tab_badge_yt');
-    } else if (cat === 'x') {
-      badgeClass = 'badge-x';
-      badgeText = getTranslation(currentLang, 'tab_badge_x');
-    } else if (cat === 'ai') {
-      badgeClass = 'badge-ai';
-      badgeText = getTranslation(currentLang, 'tab_badge_ai');
-    }
+    const { badgeClass, badgeText } = getBadgeInfo(cat);
 
     let domain = '';
     try {
-      domain = new URL(tab.url).hostname;
-    } catch (e) {
+      domain = new URL(tab.url).hostname || tab.url;
+    } catch {
       domain = tab.url;
     }
 
-    const defaultFavicon =
-      'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌐</text></svg>';
-    const favSrc = tab.favIconUrl || defaultFavicon;
+    const card = document.createElement('label');
+    card.className = `tab-card${isSelected ? ' selected' : ''}${tab.active ? ' active-tab' : ''}`;
 
-    card.innerHTML = `
-      <input type="checkbox" class="tab-checkbox" ${isSelected ? 'checked' : ''} ${!tab.scriptable ? 'disabled' : ''}>
-      <img src="${favSrc}" class="tab-favicon" onerror="this.src='${defaultFavicon}'">
-      <div class="tab-info">
-        <span class="tab-title" title="${tab.title || ''}">${tab.title || 'Untitled'}</span>
-        <span class="tab-domain">${domain}</span>
-      </div>
-      <span class="tab-badge ${badgeClass}">${badgeText}</span>
-    `;
-
-    // Click on card toggles selection
-    card.addEventListener('click', (e) => {
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'tab-checkbox';
+    checkbox.checked = isSelected;
+    checkbox.disabled = !tab.scriptable;
+    checkbox.addEventListener('change', () => {
       if (!tab.scriptable) return;
-      if (e.target.tagName.toLowerCase() !== 'input') {
-        const chk = card.querySelector('.tab-checkbox');
-        chk.checked = !chk.checked;
-      }
-      if (selectedTabIds.has(tab.id)) {
-        selectedTabIds.delete(tab.id);
-        card.classList.remove('selected');
-      } else {
+      if (checkbox.checked) {
         selectedTabIds.add(tab.id);
         card.classList.add('selected');
+      } else {
+        selectedTabIds.delete(tab.id);
+        card.classList.remove('selected');
       }
       updateMetricsDisplay();
     });
 
-    el.tabsList.appendChild(card);
+    const img = document.createElement('img');
+    img.className = 'tab-favicon';
+    img.alt = '';
+    img.src = tab.favIconUrl || defaultFavicon;
+    img.addEventListener('error', () => {
+      if (img.src !== defaultFavicon) {
+        img.src = defaultFavicon;
+      }
+    });
+
+    const info = document.createElement('div');
+    info.className = 'tab-info';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'tab-title';
+    const titleText = tab.title || 'Untitled';
+    titleEl.title = titleText;
+    titleEl.textContent = titleText;
+
+    const domainEl = document.createElement('span');
+    domainEl.className = 'tab-domain';
+    domainEl.textContent = domain;
+
+    info.append(titleEl, domainEl);
+
+    const badge = document.createElement('span');
+    badge.className = `tab-badge ${badgeClass}`;
+    badge.textContent = badgeText;
+
+    card.append(checkbox, img, info, badge);
+    fragment.appendChild(card);
   });
+
+  el.tabsList.replaceChildren(fragment);
 }
 
-let xPollInterval = null;
+function stopXPolling() {
+  if (xPollInterval) {
+    clearInterval(xPollInterval);
+    xPollInterval = null;
+  }
+}
 
 function checkActiveTabPlatform() {
   const activeTab = allTabs.find((t) => t.active);
-  if (!activeTab) return;
+  if (!activeTab) {
+    stopXPolling();
+    return;
+  }
   const cat = getTabCategory(activeTab.url);
 
   if (cat === 'x') {
@@ -295,14 +481,18 @@ function checkActiveTabPlatform() {
     queryXStatus(activeTab.id);
     if (!xPollInterval) {
       xPollInterval = setInterval(() => {
-        if (el.drawerX.open) queryXStatus(activeTab.id);
+        const currentActive = allTabs.find((t) => t.active);
+        if (el.drawerX.open && currentActive && getTabCategory(currentActive.url) === 'x') {
+          queryXStatus(currentActive.id);
+        } else if (!currentActive || getTabCategory(currentActive.url) !== 'x') {
+          stopXPolling();
+        }
       }, 1200);
     }
-  } else if (cat === 'youtube') {
-    el.drawerYoutube.open = true;
-    if (xPollInterval) {
-      clearInterval(xPollInterval);
-      xPollInterval = null;
+  } else {
+    stopXPolling();
+    if (cat === 'youtube') {
+      el.drawerYoutube.open = true;
     }
   }
 }
@@ -312,22 +502,23 @@ function checkActiveTabPlatform() {
 // ==========================================
 async function queryXStatus(tabId) {
   try {
-    api.tabs.sendMessage(tabId, { action: 'PING_STATUS' }, (res) => {
-      if (res && res.harvester) {
-        updateXUI(res.harvester);
-      }
-    });
-  } catch (e) {}
+    const res = await api.tabs.sendMessage(tabId, { action: 'PING_STATUS' });
+    if (res && res.harvester) {
+      updateXUI(res.harvester);
+    }
+  } catch {
+    // Content script may not yet be injected on existing X tab
+  }
 }
 
 function updateXUI(status) {
   const count = status?.count || 0;
   el.xHarvesterBadge.textContent = `${count} Posts`;
   if (status?.isHarvesting) {
-    el.xLiveStatusText.textContent = currentLang === 'ka' ? `მიმდინარეობს შეგროვება ⚡ (${count})` : `Harvesting in progress ⚡ (${count})`;
+    el.xLiveStatusText.textContent = getTranslation(currentLang, 'x_status_harvesting', { count });
     el.xLiveStatusText.style.color = 'var(--emerald)';
   } else {
-    el.xLiveStatusText.textContent = currentLang === 'ka' ? `შეგროვებულია: ${count}` : `Collected: ${count}`;
+    el.xLiveStatusText.textContent = getTranslation(currentLang, 'x_status_collected', { count });
     el.xLiveStatusText.style.color = 'var(--text-muted)';
   }
 }
@@ -336,41 +527,28 @@ async function sendXCommand(action, options = {}) {
   const activeTab = allTabs.find((t) => t.active);
   if (!activeTab) return;
 
-  // Guarantee scripts are injected
   try {
     await api.runtime.sendMessage({ action: 'ENSURE_X_SCRIPTS', tabId: activeTab.id });
-  } catch (e) {}
-
-  api.tabs.sendMessage(activeTab.id, { action, options }, (res) => {
+    const res = await api.tabs.sendMessage(activeTab.id, { action, options });
     if (res && res.status) {
       updateXUI(res.status);
     }
-  });
+  } catch (err) {
+    showToast(`${getTranslation(currentLang, 'error_occurred')} ${err.message}`);
+  }
 }
 
 // ==========================================
 // Extraction & Bundle Compilation
 // ==========================================
-function getExtractionOptions() {
-  const targetCount = el.selXLimit.value === 'Infinity' ? 100 : parseInt(el.selXLimit.value, 10);
-  return {
-    cleanNoise: el.optCleanNoise.checked,
-    includeLinks: el.optIncludeLinks.checked,
-    includeTables: el.optIncludeTables.checked,
-    includeMetadata: el.optMetadataHeader.checked,
-    ytTranscript: el.optYtTranscript.checked,
-    ytTimestamps: el.optYtTimestamps.checked,
-    ytDescription: el.optYtDesc.checked,
-    ytComments: el.optYtComments.checked,
-    ytMaxComments: parseInt(el.selYtMaxComments.value, 10) || 50,
-    xIncludeMetrics: true,
-    xIncludeReplies: true,
-    xAutoScrollOnExtract: el.optXAutoScroll ? el.optXAutoScroll.checked : true,
-    xTargetCount: targetCount,
-    xFetchListComments: el.optXComments ? el.optXComments.checked : true,
-    xIncludeMultimedia: el.optXMultimedia ? el.optXMultimedia.checked : true,
-    xVideoTranscripts: el.optXVideoTranscript ? el.optXVideoTranscript.checked : true
-  };
+function setExtractButtonBusy(isBusy, labelText) {
+  el.btnExtractCopy.disabled = isBusy;
+  const labelSpan = el.btnExtractCopy.querySelector('.btn-label');
+  if (labelSpan) {
+    labelSpan.textContent = labelText;
+  } else {
+    el.btnExtractCopy.textContent = labelText;
+  }
 }
 
 async function runExtraction() {
@@ -380,39 +558,46 @@ async function runExtraction() {
   }
 
   const tabIds = Array.from(selectedTabIds);
-  el.btnExtractCopy.disabled = true;
-  el.btnExtractCopy.textContent = getTranslation(currentLang, 'extracting_progress', {
-    current: 1,
-    total: tabIds.length
-  });
+  setExtractButtonBusy(
+    true,
+    getTranslation(currentLang, 'extracting_progress', {
+      current: 1,
+      total: tabIds.length
+    })
+  );
 
   try {
+    const options = buildExtractionOptions(collectSettingsFromUI());
     const response = await api.runtime.sendMessage({
       action: 'EXTRACT_MULTIPLE_TABS',
       tabIds,
-      options: getExtractionOptions()
+      options
     });
 
     if (response && response.success) {
       lastExtractedSources = response.results;
       recompileBundlePreview();
       return lastExtractedSources;
-    } else {
-      showToast(`${getTranslation(currentLang, 'error_occurred')} ${response?.error || 'Unknown'}`);
-      return null;
     }
+
+    showToast(`${getTranslation(currentLang, 'error_occurred')} ${response?.error || 'Unknown'}`);
+    return null;
   } catch (err) {
     showToast(`${getTranslation(currentLang, 'error_occurred')} ${err.message}`);
     return null;
   } finally {
-    el.btnExtractCopy.disabled = false;
-    el.btnExtractCopy.innerHTML = `<span class="btn-icon">⚡</span><span>${getTranslation(currentLang, 'btn_extract_copy')}</span>`;
+    setExtractButtonBusy(false, getTranslation(currentLang, 'btn_extract_copy'));
   }
 }
 
 function recompileBundlePreview() {
   if (!lastExtractedSources || lastExtractedSources.length === 0) {
+    lastCompiledText = '';
+    lastChunks = [];
     el.txtPreview.value = '';
+    el.previewSizeBadge.textContent = '0 KB';
+    if (el.metricParts) el.metricParts.textContent = '0';
+    renderChunkPills();
     updateMetricsDisplay();
     return;
   }
@@ -426,60 +611,72 @@ function recompileBundlePreview() {
     sources: lastExtractedSources,
     format,
     promptInstruction,
-    lang: currentLang
+    lang: currentLang,
+    includeMetadata: el.optMetadataHeader.checked
   });
 
   el.txtPreview.value = lastCompiledText;
   const kb = (new TextEncoder().encode(lastCompiledText).length / 1024).toFixed(1);
   el.previewSizeBadge.textContent = `${kb} KB`;
 
-  // Auto-Chunking check
   const maxTokens = el.selChunkLimit.value === 'Infinity' ? Infinity : parseInt(el.selChunkLimit.value, 10);
   lastChunks = splitIntoChunks(lastCompiledText, maxTokens, currentLang);
+  if (el.metricParts) {
+    el.metricParts.textContent = String(lastChunks.length);
+  }
 
   renderChunkPills();
   updateMetricsDisplay();
 }
 
 function renderChunkPills() {
-  el.chunksPillContainer.innerHTML = '';
+  el.chunksPillContainer.replaceChildren();
   if (lastChunks.length <= 1) {
     el.chunksPillContainer.classList.add('hidden');
     return;
   }
 
   el.chunksPillContainer.classList.remove('hidden');
+  const fragment = document.createDocumentFragment();
+
   lastChunks.forEach((chunk, index) => {
     const pill = document.createElement('button');
+    pill.type = 'button';
     pill.className = 'chunk-pill';
     const num = index + 1;
     const total = lastChunks.length;
-    pill.textContent = getTranslation(currentLang, 'part_btn_title', { current: num, total });
+    const defaultLabel = getTranslation(currentLang, 'part_btn_title', { current: num, total });
+    pill.textContent = defaultLabel;
 
     pill.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(chunk);
+      const copied = await copyToClipboard(chunk);
+      if (!copied) {
+        showToast(getTranslation(currentLang, 'quick_copy_failed'));
+        return;
+      }
       pill.classList.add('copied');
-      pill.textContent = `✓ ${getTranslation(currentLang, 'part_btn_title', { current: num, total })}`;
+      pill.textContent = `✓ ${defaultLabel}`;
       showToast(getTranslation(currentLang, 'toast_copied_part', { num, total }));
       setTimeout(() => {
         pill.classList.remove('copied');
-        pill.textContent = getTranslation(currentLang, 'part_btn_title', { current: num, total });
+        pill.textContent = defaultLabel;
       }, 3000);
     });
 
-    el.chunksPillContainer.appendChild(pill);
+    fragment.appendChild(pill);
   });
+
+  el.chunksPillContainer.appendChild(fragment);
 }
 
 function updateMetricsDisplay() {
-  el.metricTabs.textContent = selectedTabIds.size;
+  el.metricTabs.textContent = String(selectedTabIds.size);
   const text = el.txtPreview.value || '';
   const metrics = estimateMetrics(text);
   el.metricChars.textContent = metrics.chars.toLocaleString();
   el.metricWords.textContent = metrics.words.toLocaleString();
   el.metricTokens.textContent = metrics.tokens.toLocaleString();
 
-  // Color code token counter based on chunk limit
   const limit = el.selChunkLimit.value === 'Infinity' ? Infinity : parseInt(el.selChunkLimit.value, 10);
   if (limit !== Infinity && metrics.tokens > limit) {
     el.metricTokens.style.color = 'var(--rose)';
@@ -496,16 +693,29 @@ function setupEventListeners() {
   el.langKa.addEventListener('click', () => setLanguage('ka'));
   el.langEn.addEventListener('click', () => setLanguage('en'));
 
-  // Open in Sidebar
+  // Open in Sidebar — invoke directly inside click handler to preserve user gesture!
   el.btnOpenSidebar.addEventListener('click', () => {
-    api.runtime.sendMessage({ action: 'OPEN_SIDEBAR' });
-    window.close(); // Close popup when opening sidebar
+    if (api.sidePanel && api.sidePanel.open && currentWindowId !== null) {
+      api.sidePanel
+        .open({ windowId: currentWindowId })
+        .then(() => window.close())
+        .catch(() => {});
+    } else if (typeof browser !== 'undefined' && browser.sidebarAction && browser.sidebarAction.open) {
+      browser.sidebarAction
+        .open()
+        .then(() => window.close())
+        .catch(() => {});
+    } else {
+      api.runtime.sendMessage({ action: 'OPEN_SIDEBAR' }).catch(() => {});
+      window.close();
+    }
   });
 
-  // Always Open in Sidebar preference
-  el.chkAlwaysSidebar.addEventListener('change', () => {
+  // Always Open in Sidebar preference (Chrome)
+  el.chkAlwaysSidebar.addEventListener('change', async () => {
     const alwaysOpenSidebar = el.chkAlwaysSidebar.checked;
-    api.runtime.sendMessage({ action: 'SET_SIDEBAR_DEFAULT', alwaysOpenSidebar });
+    await persistCurrentSettings();
+    api.runtime.sendMessage({ action: 'SET_SIDEBAR_DEFAULT', alwaysOpenSidebar }).catch(() => {});
   });
 
   // Filter Pills
@@ -550,54 +760,66 @@ function setupEventListeners() {
   el.btnXStop.addEventListener('click', () => sendXCommand('X_HARVEST_STOP'));
   el.btnXClear.addEventListener('click', () => sendXCommand('X_HARVEST_CLEAR'));
 
-  // Prompt Preset Change
+  // Format, Prompt & Chunk Limit Changes (recompile live + persist)
   el.selPromptPreset.addEventListener('change', () => {
     if (el.selPromptPreset.value === 'custom') {
       el.customPromptContainer.classList.remove('hidden');
     } else {
       el.customPromptContainer.classList.add('hidden');
     }
+    persistCurrentSettings();
     recompileBundlePreview();
   });
 
   el.txtCustomPrompt.addEventListener('input', () => {
-    api.storage.local.set({ customPrompt: el.txtCustomPrompt.value });
+    persistCurrentSettings();
     recompileBundlePreview();
   });
 
-  // Format & Chunk Limit Change
-  el.selOutputFormat.addEventListener('change', recompileBundlePreview);
-  el.selChunkLimit.addEventListener('change', recompileBundlePreview);
+  el.selOutputFormat.addEventListener('change', () => {
+    persistCurrentSettings();
+    recompileBundlePreview();
+  });
+
+  el.selChunkLimit.addEventListener('change', () => {
+    persistCurrentSettings();
+    recompileBundlePreview();
+  });
+
+  el.optMetadataHeader.addEventListener('change', () => {
+    persistCurrentSettings();
+    recompileBundlePreview();
+  });
 
   // YouTube Auto-Open Transcript Button
   if (el.btnYtOpenTranscript) {
     el.btnYtOpenTranscript.addEventListener('click', async () => {
       const activeTab = allTabs.find((t) => t.active);
       if (!activeTab || !activeTab.url.includes('youtube.com')) {
-        showToast(currentLang === 'ka' ? 'გთხოვთ, გახსნათ YouTube ვიდეოს ტაბი' : 'Please open a YouTube video tab');
+        showToast(getTranslation(currentLang, 'btn_yt_need_tab'));
         return;
       }
       el.btnYtOpenTranscript.disabled = true;
-      showToast(currentLang === 'ka' ? 'მიმდინარეობს ტრანსკრიპტის გახსნა...' : 'Opening transcript...');
+      showToast(getTranslation(currentLang, 'btn_yt_opening'));
       try {
         const resp = await api.runtime.sendMessage({
           action: 'YT_OPEN_TRANSCRIPT_NOW',
           tabId: activeTab.id
         });
-        if (resp && resp.success) {
-          showToast(currentLang === 'ka' ? 'ტრანსკრიპტი გაიხსნა! ✅' : 'Transcript opened! ✅');
+        if (resp && resp.hasTranscript) {
+          showToast(getTranslation(currentLang, 'btn_yt_opened'));
         } else {
-          showToast(currentLang === 'ka' ? 'ტრანსკრიპტი ვერ მოიძებნა' : 'Transcript not found');
+          showToast(getTranslation(currentLang, 'btn_yt_not_found'));
         }
       } catch (e) {
-        showToast(`Error: ${e.message}`);
+        showToast(`${getTranslation(currentLang, 'error_occurred')} ${e.message}`);
       } finally {
         el.btnYtOpenTranscript.disabled = false;
       }
     });
   }
 
-  // Checkbox option changes
+  // Extraction Option Changes: persist immediately, do NOT auto-re-extract all tabs
   [
     el.optYtTranscript,
     el.optYtTimestamps,
@@ -607,31 +829,39 @@ function setupEventListeners() {
     el.optCleanNoise,
     el.optIncludeLinks,
     el.optIncludeTables,
-    el.optMetadataHeader,
+    el.selXLimit,
     el.optXAutoScroll,
     el.optXComments,
     el.optXMultimedia,
     el.optXVideoTranscript
-  ].filter(Boolean).forEach((input) => {
-    input.addEventListener('change', () => {
-      if (lastExtractedSources.length > 0) {
-        runExtraction();
-      }
+  ]
+    .filter(Boolean)
+    .forEach((input) => {
+      input.addEventListener('change', () => {
+        persistCurrentSettings();
+        if (lastExtractedSources.length > 0) {
+          showToast(getTranslation(currentLang, 'stale_options_hint'));
+        }
+      });
     });
-  });
 
   // Primary Action 1: Extract & Copy All
   el.btnExtractCopy.addEventListener('click', async () => {
     const sources = await runExtraction();
     if (!sources || sources.length === 0) return;
 
-    // If chunked into multiple parts, copy Part 1 and prompt user
     if (lastChunks && lastChunks.length > 1) {
-      await navigator.clipboard.writeText(lastChunks[0]);
-      showToast(getTranslation(currentLang, 'toast_copied_part', { num: 1, total: lastChunks.length }));
+      const ok = await copyToClipboard(lastChunks[0]);
+      showToast(
+        ok
+          ? getTranslation(currentLang, 'toast_copied_part', { num: 1, total: lastChunks.length })
+          : getTranslation(currentLang, 'quick_copy_failed')
+      );
     } else {
-      await navigator.clipboard.writeText(lastCompiledText);
-      showToast(getTranslation(currentLang, 'toast_copied'));
+      const ok = await copyToClipboard(lastCompiledText);
+      showToast(
+        ok ? getTranslation(currentLang, 'toast_copied') : getTranslation(currentLang, 'quick_copy_failed')
+      );
     }
   });
 
@@ -644,10 +874,9 @@ function setupEventListeners() {
       textToSend = lastCompiledText;
     }
 
-    // Always copy to clipboard as safe backup
-    await navigator.clipboard.writeText(textToSend);
+    // Safe clipboard backup
+    await copyToClipboard(textToSend);
 
-    // Send payload to Venice.ai
     el.btnSendVenice.disabled = true;
     try {
       const resp = await api.runtime.sendMessage({
@@ -657,6 +886,8 @@ function setupEventListeners() {
       });
       if (resp && resp.success) {
         showToast(getTranslation(currentLang, 'toast_venice_sent'));
+      } else {
+        showToast(`${getTranslation(currentLang, 'error_occurred')} ${resp?.error || 'Unknown'}`);
       }
     } catch (err) {
       showToast(`${getTranslation(currentLang, 'error_occurred')} ${err.message}`);
@@ -681,6 +912,8 @@ function setupEventListeners() {
         ? 'application/xml'
         : format === 'json'
         ? 'application/json'
+        : format === 'text'
+        ? 'text/plain'
         : 'text/markdown';
 
     const blob = new Blob([textToDownload], { type: `${mime};charset=utf-8` });
@@ -693,7 +926,7 @@ function setupEventListeners() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast(currentLang === 'ka' ? 'ფაილი შენახულია! 💾' : 'File saved! 💾');
+    showToast(getTranslation(currentLang, 'file_saved'));
   });
 }
 
